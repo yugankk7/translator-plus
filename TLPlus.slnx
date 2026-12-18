@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TLPlus.Core/TLPlus.Core.csproj" />
+    <Project Path="src/TLPlus/TLPlus.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TLPlus.Adapter.Tests/TLPlus.Adapter.Tests.csproj" />
+    <Project Path="tests/TLPlus.Core.Tests/TLPlus.Core.Tests.csproj" />
+  </Folder>
+</Solution>

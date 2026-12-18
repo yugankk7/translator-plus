@@ -1,34 +1,52 @@
 # TL+
 
-Work-in-progress C# translation core and executable smoke test project for a Dalamud plugin. Not an installable plugin yet.
+TL+ is a Phase 1 Dalamud API 15 development plugin for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
 
-**Design:** /tl hello will translate and send after explicit user submission. Incoming Japanese player chat should remain visible with an English translation in the native chat window. No separate translation window in v1. The game adapter and learning store are not implemented.
+[Square Enix prohibits third-party tools](https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216). Using them risks account penalties. This project is unaffiliated with Square Enix. This AI-assisted prototype is for local development and has not been submitted to Dalamud's official repository.
 
-## Current checkpoint
-- OpenAI Responses API client, configurable model and target languages, store=false.
-- FFXIV baseline glossary, contextual request input, JP script heuristic, separate inbound local display and explicit outbound contracts, basic output constraints.
-- Mocked API and chat port smoke tests drafted.
-- No live API calls, no account secrets, no hosted server.
-- .NET 10 SDK is missing in the current environment; source and tests have not been compiled or executed.
+## Usage
 
-Run the standalone tests in a .NET 10 environment:
+1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, check **Enable TL+**, and save. Never put a key in chat.
+2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. A later local line such as `[TL+][Party] Other Player: Mitigation` appears in native chat via Dalamud's general message channel. There is no translation overlay. Say is opt-in. TL+ ignores tells, system lines, its own messages and handled events.
+3. **Outgoing** sends automatically after an explicit command such as `/tl hello`. The model detects the source language. Japanese is the default target. **The destination is always the configured channel**, even if a different chat tab or tell is active. Party is the default. Selecting Say makes the message public to nearby players. Incoming settings are independent of this choice.
+4. Settings also let you change the model (default `gpt-4.1-mini`), incoming source, reading and writing languages, replace the key or remove it and disable TL+. A conflicting `/tl` registration stays with its owner. Use Dalamud's settings button in that case.
+
+The incoming Japanese filter looks for kana or kanji and can match Chinese. English mode uses ASCII letters without Japanese script and can match other languages. For the Japanese writing target, a reply without Japanese script is rejected, including a response consisting only of role abbreviations.
+
+## Safety and privacy
+
+- TL+ uses the [Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses) directly with `store=false`. API charges and [OpenAI data policies](https://developers.openai.com/api/docs/guides/your-data) apply. Requests include the message body, language settings and glossary. Party requests can include up to six previous eligible Party message bodies. Say is isolated from this context. Sender fields, character IDs, party IDs and generated translations are excluded. Names or other personal details typed into a message remain part of its text.
+- The local plugin configuration contains a Windows DPAPI-encrypted key scoped to the current user. Other software running as that user may be able to decrypt it. TL+ does not log keys, chat bodies or API responses. The game and other plugins may keep chat logs.
+- Party operation requires a nonzero party ID and a complete, distinct roster including the local character. Party and CrossParty messages with unverifiable party state are skipped. Character, world, zone, instance, party ID, roster or settings changes cancel pending work and clear context. Party identity is checked again immediately before submission.
+- The framework polls one background translation at a time. Per session there are eight queued incoming slots, one priority command slot, a one-second minimum request interval, a five-second duplicate filter and a 30-second job lifetime. The HTTP timeout is 15 seconds. Excess incoming lines are skipped. A second pending command gives a local error.
+- Only the explicit command path can submit to the game. TL+ builds a fixed `/party` or `/say` prefix and calls the checked [ECommons chat method](https://github.com/NightmareXIV/ECommons/blob/8669f3d44c113c54b0fa1e22f9338be6ad634c01/ECommons/Automation/Chat.cs). TL+ rejects leading commands, control and formatting characters, angle brackets and messages over 450 UTF-8 bytes. Submission is attempted once. If delivery is uncertain, check chat before issuing another command. Translations can be wrong.
+
+## Build and test
+
+Use the .NET 10 SDK and the [Dalamud API 15](https://dalamud.dev/versions/v15/) assemblies. On Windows, the SDK looks in `%APPDATA%\XIVLauncher\addon\Hooks\dev`. For another location, set `DALAMUD_HOME` to the directory containing `Dalamud.dll`. For a build machine, extract the [official distribution](https://goatcorp.github.io/dalamud-distrib/latest.zip) outside the repository and verify the API level first. That link tracks the current release.
+
+From the repository root, run the executable test suites with the following commands.
+
 ```sh
-dotnet run --project tests/TLPlus.Core.Tests
+dotnet restore --locked-mode
+dotnet build -c Release --no-restore -warnaserror
+dotnet run --project tests/TLPlus.Core.Tests -c Release --no-build
+dotnet run --project tests/TLPlus.Adapter.Tests -c Release --no-build
 ```
 
-## Next Codex task
-Read PROJECT_SPEC.md. Finish the Dalamud adapter using the installed supported API level (API 15 docs currently indicate SDK 15.0.0; verify installed release).
-1. Build against actual Dalamud references, register /tl, subscribe to IChatGui.ChatMessage, use documented IChatMessage.LogKind, Message and Sender, filter eligible third-party player lines and generated echoes. Copy values before returning from callback. Preserve original, use local chat Print on framework thread; note native chat may append later rather than retroactively updating a line.
-2. Safe explicit outgoing send through a version-compatible adapter. Verify destination/party-session identity before submission and abort if changed. Capture current channel if reliably supported; otherwise explicit configurable Party default. Do not use IChatGui.Print as network send. Ensure command collision handling and one send only. Do not ship unverified native interop.
-3. Bounded async workers with cancellation, rate limits and context lifecycle; no raw chat logging. Add minimal settings for API key (secure local storage), model, channels, source/target and enable/disable.
-4. Build and test core and adapter, then real game integration tests on Windows by owner. Only after v1 implement validated persistent learning store. Do not add an overlay in this milestone.
+The core suite can also run independently without Dalamud via `dotnet run --project tests/TLPlus.Core.Tests`. The plugin build produces `src/TLPlus/bin/Release/TLPlus.dll` and a development archive at `src/TLPlus/bin/Release/TLPlus/latest.zip`. Keep the accompanying DLLs and manifest together.
 
-## References
-- https://dalamud.dev/versions/v15/
-- https://dalamud.dev/api/Dalamud.Plugin.Services/Interfaces/IChatGui/
-- https://dalamud.dev/api/Dalamud.Plugin.Services/Interfaces/IFramework/
-- https://developers.openai.com/api/docs/guides/migrate-to-responses
-- https://developers.openai.com/api/docs/guides/your-data
-- https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216
+### Verification checkpoint
 
-Square Enix prohibits third-party tools. This project is not affiliated with or approved by Square Enix. Dalamud also has an AI-use policy for official repository submissions; this AI-assisted prototype is not being submitted there.
+A clean Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dalamud 15.0.4.3 passed with zero warnings and errors. Both suites passed, and the archive passed ZIP integrity checks. The core tests use mocked HTTP. The adapter tests load the plugin against real Dalamud assemblies with simulated services and a captured send delegate. They exercise command registration, channel and sender filtering, local display, cancellation and unload. No live API requests or game submissions were made. The DPAPI round-trip test runs only on Windows.
+
+### Windows owner checklist
+
+Before moving on to persistent learning, verify the following in Windows FFXIV with a compatible Dalamud build and a consenting test party.
+
+- [ ] Run both test suites on Windows. Load the development DLL in Dalamud, open settings, save a key, reload, and verify that the encrypted key works. Verify removal and disabling.
+- [ ] Have another party member send Japanese text. Confirm the original remains, a single local translation appears with the correct name and channel, and the other player receives nothing from TL+. Check English, own echoes, duplicate messages and tells.
+- [ ] With a different chat channel active, enter `/tl hello`. Confirm exactly one Japanese message reaches Party and no echo is translated. Verify the game accepts the command and the ECommons submission on this client build.
+- [ ] Change party or settings while a request is in flight. Verify cancellation, no stale delivery and no context carried forward. Also test an invalid key, a missing party, logout and plugin unload.
+
+See [PROJECT_SPEC.md](PROJECT_SPEC.md) for the roadmap. The glossary and short-lived Party context are in place. Persistent adaptive memory, translation caching and an optional composer remain future work.

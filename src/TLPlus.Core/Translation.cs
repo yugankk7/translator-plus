@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
@@ -10,11 +11,30 @@ public enum Direction { Incoming, Outgoing }
 public sealed record TranslationSettings(
     string ReadLanguage = "English",
     string WriteLanguage = "Japanese",
-    string Model = "gpt-6.1-terra");
+    string Model = "gpt-4.1-mini",
+    string IncomingSource = "Japanese",
+    bool Party = true,
+    bool Say = false,
+    ChatChannel Destination = ChatChannel.Party)
+{
+    public bool ListensTo(ChatChannel channel) => channel switch
+    {
+        ChatChannel.Party => Party,
+        ChatChannel.Say => Say,
+        _ => false
+    };
+
+    public bool MatchesSource(string text) => IncomingSource switch
+    {
+        "Japanese" => ChatText.ContainsJapanese(text),
+        "English" => !ChatText.ContainsJapanese(text) && text.Any(char.IsAsciiLetter),
+        _ => false
+    };
+}
 
 public sealed record TranslationRequest(
     Direction Direction, string Text, string TargetLanguage,
-    IReadOnlyList<string> Context, IReadOnlyList<string> Glossary);
+    IReadOnlyList<string> Context, IReadOnlyList<string> Glossary, string SourceLanguage = "auto");
 
 public interface ITranslator
 {
@@ -28,18 +48,21 @@ public static class ChatText
             or >= '\uff66' and <= '\uff9f');
 
     public static bool IsSafeOutgoing(string text) =>
-        !string.IsNullOrWhiteSpace(text) && !text.TrimStart().StartsWith('/')
-        && !text.Any(c => char.IsControl(c) || char.GetUnicodeCategory(c) ==
-            System.Globalization.UnicodeCategory.Format)
-        && Encoding.UTF8.GetByteCount(text) <= 450;
+        IsSafeLocal(text) && !text.TrimStart().StartsWith('/') &&
+        !text.Contains('<') && !text.Contains('>') && Encoding.UTF8.GetByteCount(text) <= 450;
 
     public static bool IsSafeLocal(string text) =>
         !string.IsNullOrWhiteSpace(text) && text.Length <= 1500 &&
-        !text.Any(c => char.IsControl(c));
+        !text.EnumerateRunes().Any(r => r == Rune.ReplacementChar || Rune.GetUnicodeCategory(r) is
+            UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator
+            or UnicodeCategory.ParagraphSeparator);
 }
 
 public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, string model) : ITranslator
 {
+    public static bool ValidKey(string? value) => !string.IsNullOrWhiteSpace(value) &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
     private const string Instructions = """
         Translate FFXIV player chat into the specified target language.
         Return only one translated chat message, no quotation marks or explanation.
@@ -55,10 +78,11 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
     public async Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct)
     {
         var key = apiKey();
-        if (string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("OpenAI key not configured.");
+        if (!ValidKey(key)) throw new InvalidOperationException("OpenAI key not configured.");
         var input = JsonSerializer.Serialize(new
         {
             direction = request.Direction.ToString(),
+            source_language = request.SourceLanguage,
             target_language = request.TargetLanguage,
             source = request.Text,
             recent_context = request.Context.TakeLast(20),
@@ -68,27 +92,34 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         message.Content = JsonContent.Create(new
         {
-            model, instructions = Instructions, input, store = false, max_output_tokens = 500
+            model,
+            instructions = Instructions,
+            input,
+            store = false,
+            max_output_tokens = 500
         });
         using var response = await http.SendAsync(message, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException($"Translation API HTTP {(int)response.StatusCode}.");
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
         var root = doc.RootElement;
-        if (root.TryGetProperty("status", out var status) && status.GetString() != "completed")
+        if (root.GetProperty("status").GetString() != "completed")
             throw new InvalidOperationException("Translation did not complete.");
-        var result = new StringBuilder();
+        string? translation = null;
         foreach (var item in root.GetProperty("output").EnumerateArray())
         {
-            if (!item.TryGetProperty("type", out var kind) || kind.GetString() != "message" ||
-                !item.TryGetProperty("content", out var content)) continue;
-            foreach (var part in content.EnumerateArray())
-                if (part.TryGetProperty("type", out var type) && type.GetString() == "output_text")
-                    result.Append(part.GetProperty("text").GetString());
+            if (item.GetProperty("type").GetString() == "reasoning") continue;
+            if (translation != null || item.GetProperty("type").GetString() != "message" ||
+                (item.TryGetProperty("status", out var status) && status.GetString() != "completed"))
+                throw new InvalidOperationException("Unexpected response item.");
+            var content = item.GetProperty("content");
+            if (content.GetArrayLength() != 1 || content[0].GetProperty("type").GetString() != "output_text")
+                throw new InvalidOperationException("Ambiguous translation response.");
+            translation = content[0].GetProperty("text").GetString()
+                ?? throw new InvalidOperationException("Missing translation text.");
         }
-        var translation = result.ToString().Trim();
-        if (!ChatText.IsSafeLocal(translation))
+        if (translation == null || !ChatText.IsSafeLocal(translation))
             throw new InvalidOperationException("Invalid translation response.");
-        return translation;
+        return translation.Trim();
     }
 }
