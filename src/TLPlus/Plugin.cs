@@ -55,6 +55,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
             HelpMessage = "Translate and send to the configured destination (default Party). Use /tl alone for settings."
         });
         if (!registered) Error("/tl is already registered. Outgoing translation is unavailable.");
+        plugin.UiBuilder.OpenMainUi += OpenSettings;
         plugin.UiBuilder.OpenConfigUi += OpenSettings;
         plugin.UiBuilder.Draw += window.Draw;
         framework.Update += Update;
@@ -85,10 +86,12 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         engine?.Tick();
     }
 
+    private bool PlayerReady => framework.IsInFrameworkUpdateThread && client.IsLoggedIn &&
+        player.IsLoaded && player.ContentId != 0;
+
     private bool Ready(ChatChannel channel)
     {
         if (session?.Current() == false) Reset();
-        if (!client.IsLoggedIn || !player.IsLoaded || player.ContentId == 0) return false;
         session ??= new GameSession(client, player, party);
         if (channel == ChatChannel.Party && !session.HasParty) return false;
         if (engine == null)
@@ -108,8 +111,10 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         }
         if (!settings.Enabled || settings.ProtectedKey == null)
             Error("Configure an OpenAI key and enable TL+ with /tl first.");
-        else if (!framework.IsInFrameworkUpdateThread || !Ready(settings.Translation.Destination))
-            Error("Cannot verify the destination. Check your party and /tl settings.");
+        else if (!PlayerReady)
+            Error("Player session unavailable. Try /tl again when your character is ready.");
+        else if (!Ready(settings.Translation.Destination))
+            Error("Cannot verify Party. Join a party or use /tl to select a CWLS slot or Say.");
         else
             engine!.Outgoing(arguments);
     }
@@ -118,14 +123,14 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     {
         if (!settings.Enabled || settings.ProtectedKey == null ||
             ChatAdapter.Channel(line.LogKind) is not { } channel || !settings.Translation.ListensTo(channel) ||
-            !framework.IsInFrameworkUpdateThread || !Ready(channel)) return;
+            !PlayerReady || !Ready(channel)) return;
         var speaker = ChatAdapter.OtherPlayer(line, player.CharacterName);
         if (speaker != null)
             engine!.Incoming(channel, speaker, line.Message.TextValue);
     }
 
     void IChatPort.ShowLocal(ChatChannel channel, string speaker, string translation) =>
-        chat.Print($"[TL+][{channel}] {speaker}: {translation}");
+        chat.Print($"[TL+][{channel.Label()}] {speaker}: {translation}");
 
     void IChatPort.SendExplicit(ChatChannel destination, string translation)
     {
@@ -147,6 +152,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         chat.ChatMessage -= OnChat;
         framework.Update -= Update;
         plugin.UiBuilder.Draw -= window.Draw;
+        plugin.UiBuilder.OpenMainUi -= OpenSettings;
         plugin.UiBuilder.OpenConfigUi -= OpenSettings;
         if (registered) commands.RemoveHandler(Command);
         engine?.Dispose();

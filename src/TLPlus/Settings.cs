@@ -32,6 +32,10 @@ public sealed class Settings : IPluginConfiguration
 
 internal sealed class SettingsWindow(Action<Settings> save)
 {
+    private static readonly string[] Destinations = Enum.GetValues<ChatChannel>()
+        .Select(channel => channel == ChatChannel.Say ? "Say (public)" : channel.Label()).ToArray();
+
+    private byte incomingCwls;
     private bool open, enabled, party, say, forget;
     private int source, destination;
     private string model = "", read = "", write = "", key = "", error = "";
@@ -45,6 +49,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
         protectedKey = current.ProtectedKey;
         party = options.Party;
         say = options.Say;
+        incomingCwls = options.IncomingCwls;
         model = options.Model;
         read = options.ReadLanguage;
         write = options.WriteLanguage;
@@ -72,12 +77,22 @@ internal sealed class SettingsWindow(Action<Settings> save)
             ImGui.Checkbox("Party", ref party);
             ImGui.SameLine();
             ImGui.Checkbox("Say", ref say);
+            ImGui.TextUnformatted("Cross-world linkshells");
+            for (var i = 0; i < 8; i++)
+            {
+                if (i % 4 != 0) ImGui.SameLine();
+                var selected = (incomingCwls & (1 << i)) != 0;
+                if (ImGui.Checkbox($"CWLS {i + 1}", ref selected))
+                    incomingCwls ^= (byte)(1 << i);
+            }
             ImGui.Combo("Incoming source", ref source, ["Japanese", "English"], 2);
             ImGui.InputText("Read in", ref read, 48);
             ImGui.Separator();
-            ImGui.TextUnformatted("/tl detects the source and sends immediately after translation.");
+            ImGui.TextUnformatted("/tl always sends to the destination below, regardless of your active chat.");
             ImGui.InputText("Write in", ref write, 48);
-            ImGui.Combo("/tl destination", ref destination, ["Party", "Say (public)"], 2);
+            ImGui.Combo("/tl destination", ref destination, Destinations, Destinations.Length);
+            if (((ChatChannel)destination).CwlsSlot() is int slot)
+                ImGui.TextUnformatted($"Check slot {slot} in game. TL+ cannot verify the linkshell name.");
             if (error.Length != 0) ImGui.TextUnformatted(error);
             if (ImGui.Button("Save")) Save();
             ImGui.SameLine();
@@ -109,7 +124,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
                 Enabled = enabled && !forget,
                 ProtectedKey = secret,
                 Translation = new(read.Trim(), write.Trim(), model.Trim(),
-                    source == 0 ? "Japanese" : "English", party, say, (ChatChannel)destination)
+                    source == 0 ? "Japanese" : "English", party, say, (ChatChannel)destination, incomingCwls)
             });
             open = false;
         }

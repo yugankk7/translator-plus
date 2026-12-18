@@ -20,6 +20,22 @@ static void Check(bool ok, string message)
 var options = new Settings { Enabled = true, ProtectedKey = [1, 2, 3] };
 Check(JsonConvert.DeserializeObject<Settings>(JsonConvert.SerializeObject(options))?.Translation ==
     new TranslationSettings(), "settings round-trip");
+var originalSettings = JsonConvert.DeserializeObject<Settings>(
+    """{"Translation":{"Party":true,"Say":false,"Destination":0,"ReadLanguage":"English","WriteLanguage":"Japanese","Model":"gpt-4.1-mini","IncomingSource":"Japanese"}}""");
+Check(originalSettings?.Translation == new TranslationSettings(), "upgrade keeps Party and CWLS defaults");
+for (int slot = 1; slot <= 8; slot++)
+{
+    var channel = Enum.Parse<ChatChannel>($"Cwls{slot}");
+    var kind = Enum.Parse<XivChatType>($"CrossLinkShell{slot}");
+    Check(ChatAdapter.Channel(kind) == channel && ChatAdapter.Command(channel, "hello") == $"/cwlinkshell{slot} hello",
+        $"incoming and outgoing slot {slot}");
+    Check(!options.Translation.ListensTo(channel), "CWLS is opt-in");
+    var selected = new TranslationSettings(Party: false, Destination: channel, IncomingCwls: (byte)(1 << (slot - 1)));
+    Check(Enum.GetValues<ChatChannel>().Where(selected.ListensTo).Single() == channel, "independent subscriptions");
+    Check(JsonConvert.DeserializeObject<TranslationSettings>(JsonConvert.SerializeObject(selected)) == selected,
+        "CWLS settings round-trip");
+}
+Check(ChatAdapter.Channel(XivChatType.Ls1) == null, "regular linkshells stay excluded");
 if (OperatingSystem.IsWindows())
 {
     var protectedSettings = new Settings { ProtectedKey = Settings.Protect("sample-key") };
@@ -30,13 +46,14 @@ if (OperatingSystem.IsWindows())
 var local = new List<string>();
 var errors = new List<string>();
 var sent = new List<string>();
+int partyLength = 2;
 long partyId = 42;
 ulong member = 2;
 var first = Mock.Of<IPartyMember>((_, _) => 1UL);
 var second = Mock.Of<IPartyMember>((_, _) => member);
 var party = Mock.Of<IPartyList>((method, args) => method switch
 {
-    "get_Length" => 2,
+    "get_Length" => partyLength,
     "get_PartyId" => partyId,
     "get_Item" => (int)args[0]! == 0 ? first : second,
     _ => throw new Exception(method)
@@ -50,7 +67,13 @@ var player = Mock.Of<IPlayerState>((method, _) => method switch
     _ => throw new Exception(method)
 });
 var client = Mock.Of<IClientState>((method, _) => method == "get_IsLoggedIn" ? true : 1u);
-var ui = Mock.Of<IUiBuilder>((_, _) => null);
+Action? openMain = null;
+var ui = Mock.Of<IUiBuilder>((method, args) =>
+{
+    if (method == "add_OpenMainUi") openMain += (Action)args[0]!;
+    if (method == "remove_OpenMainUi") openMain -= (Action)args[0]!;
+    return null;
+});
 var plugin = Mock.Of<IDalamudPluginInterface>((method, _) => method == "get_UiBuilder" ? ui : options);
 CommandInfo? command = null;
 bool collision = false;
@@ -111,9 +134,10 @@ async Task Pump(Func<bool> done)
 using (new Plugin(plugin, commands, framework, chat, player, party, client))
 {
     // Load the real entry point without ever invoking the native send path.
-    Check(command != null, "production plugin loads");
+    Check(command != null && openMain != null, "production plugin registers main UI");
+    openMain!();
 }
-Check(removes == 1 && receive == null && tick == null, "production plugin unloads");
+Check(removes == 1 && receive == null && tick == null && openMain == null, "production plugin unloads");
 removes = 0;
 var model = new Translator();
 using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
@@ -150,13 +174,34 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     Check(errors.Count == 2 && sent.Count == 1, "party ID changed");
     partyId = 0;
     command.Handler("/tl", "no party");
-    Check(errors.Last().Contains("verify") && sent.Count == 1, "unknown party fails closed");
+    Check(errors.Last().Contains("verify Party") && errors.Last().Contains("CWLS") && sent.Count == 1,
+        "unknown party fails closed with a destination hint");
 }
 Check(receive == null && tick == null && removes == 1, "unsubscribe on unload");
 collision = true;
 using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
     Check(errors.Last().Contains("already registered"), "command collision");
 Check(removes == 1, "leave other plugin command alone");
+collision = false;
+partyLength = 0;
+options.Translation = new(Destination: ChatChannel.Cwls8, IncomingCwls: 1);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
+{
+    command!.Handler("/tl", "hello");
+    await Pump(() => sent.Count == 2);
+    Check(sent.Last() == "/cwlinkshell8 こんにちは" && model.Last?.Context.Count == 0, "solo CWLS submission");
+    Incoming(XivChatType.CrossLinkShell8, "Other Player", XivChatRelationKind.OtherPlayer);
+    Incoming(XivChatType.CrossLinkShell1, "My Name", XivChatRelationKind.None);
+    Incoming(XivChatType.CrossLinkShell1, "Other Player", XivChatRelationKind.None);
+    await Pump(() => local.Count == 2);
+    Check(local.Last() == "[TL+][CWLS 1] Other Player: Mitigation" && sent.Count == 2 &&
+        model.Count == 5, "CWLS reception is independent of destination, excludes own echoes and stays local");
+
+    command.Handler("/tl", "cancel");
+    options.Translation = new(Destination: ChatChannel.Cwls2);
+    await Pump(() => errors.Last().Contains("Destination changed"));
+    Check(sent.Count == 2, "no fallback or redirection if CWLS destination changes");
+}
 Check(ChatAdapter.Command(ChatChannel.Say, "hello") == "/say hello", "fixed public destination");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 

@@ -1,6 +1,18 @@
 namespace TLPlus.Core;
 
-public enum ChatChannel { Party, Say }
+// Party and Say keep their existing persisted values. CWLS numbers are slots
+// in the character's game settings, independent of the currently active tab.
+public enum ChatChannel { Party = 0, Say = 1, Cwls1, Cwls2, Cwls3, Cwls4, Cwls5, Cwls6, Cwls7, Cwls8 }
+
+public static class ChatChannels
+{
+    public static int? CwlsSlot(this ChatChannel channel) =>
+        channel is >= ChatChannel.Cwls1 and <= ChatChannel.Cwls8
+            ? channel - ChatChannel.Cwls1 + 1 : null;
+
+    public static string Label(this ChatChannel channel) =>
+        channel.CwlsSlot() is int slot ? $"CWLS {slot}" : channel.ToString();
+}
 
 // All port calls occur on the framework thread, after the adapter checks the session.
 public interface IChatPort

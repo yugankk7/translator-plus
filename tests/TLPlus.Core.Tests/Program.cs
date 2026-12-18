@@ -119,6 +119,23 @@ model.Gate.SetResult("遅い");
 cancelled.Tick();
 Check(port.Sent.Count == 4, "no send after unload");
 
+var channels = new FakeModel { Result = "こんにちは" };
+using (var engine = new TranslationEngine(channels, new FakePort(), new(Destination: Cwls3, IncomingCwls: 3), clock))
+{
+    Check(engine.Incoming(Party, "A", "軽減") && engine.Incoming(Cwls1, "A", "軽減") &&
+        engine.Incoming(Cwls2, "A", "軽減") && !engine.Incoming(Cwls1, "A", "軽減"),
+        "duplicate detection scoped to the channel");
+    engine.Outgoing("hello");
+    await Pump(engine, () => !engine.HasOutgoing);
+    Check(channels.Requests.Single().Context.Count == 0, "no party text in outgoing CWLS");
+    for (int i = 2; i <= 4; i++)
+    {
+        clock.Advance();
+        await Pump(engine, () => channels.Requests.Count == i);
+    }
+    Check(channels.Requests.All(r => r.Context.Count == 0), "CWLS does not use Party or other CWLS context");
+}
+
 var handler = new FakeHttpHandler();
 using var http = new HttpClient(handler);
 var client = new OpenAiTranslator(http, () => "test-key", "test-model");
