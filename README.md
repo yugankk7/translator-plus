@@ -10,6 +10,7 @@ https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/repo.j
 
 | Test version | Download | Verification | Source |
 | --- | --- | --- | --- |
+| v0.2.3 | [Wrapped General chat on Windows and kana slang](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.3/latest.zip) | [SHA-256](v0.2.3/SHA256SUMS) | [1d59199](https://github.com/yugankk7/translator-plus/tree/1d59199fc0c3f17fa8c639381979be0b3b30756a) |
 | v0.2.2 | [AFK, food buff duration and selective glossary](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.2/latest.zip) | [SHA-256](v0.2.2/SHA256SUMS) | [789759e](https://github.com/yugankk7/translator-plus/tree/789759ecc06b69287add3ad9be7254f85ae9de0d) |
 | v0.2.1 | [Japanese in General and all player channels](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.1/latest.zip) | [SHA-256](v0.2.1/SHA256SUMS) | [60b39c3](https://github.com/yugankk7/translator-plus/tree/60b39c30da0a4331e301649e99626e8db827f140) |
 | v0.2.0 | [Context and raid terminology](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.0/latest.zip) | [SHA-256](v0.2.0/SHA256SUMS) | [7e1efa2](https://github.com/yugankk7/translator-plus/tree/7e1efa26e162c8c2afe6c181e00dd3642e41b418) |
