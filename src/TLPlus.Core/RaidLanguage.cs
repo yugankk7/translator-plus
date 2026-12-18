@@ -5,38 +5,82 @@ namespace TLPlus.Core;
 
 internal static partial class RaidLanguage
 {
-    public static readonly IReadOnlyList<string> Glossary = Array.AsReadOnly<string>(
-    [
-        "頭割り = stack to share damage. ペア割り = pair stacks. ライトパーティー = light party.",
-        "散開 = spread. 基本散開 = assigned standard spread positions. ゆる散開 = loose spread.",
-        "時計回り / 反時計回り = clockwise / counterclockwise. 時計散開 = clock positions.",
-        "北基準 = arena north reference. ボス基準 = boss relative. Do not assume north or a strat.",
-        "外周 / 中央 = edge / center. 内安置 / 外安置 = inside safe / outside safe.",
-        "塔踏み = soak towers. 塔処理 = resolve towers. 踏み抜き may mean triggering a trap.",
-        "人数指定の頭割り = enumeration (exact count). Do not infer count.",
-        "サイコロ alone often means numbered markers (Limit Cut). 順番 = order. 奇数 / 偶数 = odd / even.",
-        "線取り = take a tether. 誘導 = bait or position. 捨てる = drop/place away when describing AoEs.",
-        "軽減 = mitigation. 軽減回し = mitigation plan. 牽制 / アドル / リプ = Feint / Addle / Reprisal.",
-        "全体 = raidwide when describing damage. 強攻撃 = tankbuster. 無敵 = invuln. スイッチ = tank swap.",
-        "戻し = heal back up. 差し込み = time a heal between hits. 蘇生 = raise. LB = limit break.",
-        "MT / ST = main / off tank. H1 / H2 = healer assignments. D1–D4 = DPS assignments.",
-        "担当 = assigned responsibility. 交代 = swap. フレキ = flex. 優先度 = priority order.",
-        "近接 / 遠隔 / キャス = melee / ranged / caster. 暗黒 = Dark Knight / DRK.",
-        "マクロ = assignment macro. 宣言 = call a role. D3〆 = D3 taken. 空き = open slot.",
-        "募集 = recruiting or PF listing. 野良 = pug. 固定 = static. 傭兵 = mercenary.",
-        "初見 = first time. 予習済 = studied beforehand. 未予習 = blind/unprepared depending on context.",
-        "練習 = practice/prog. 安定 = consistent. 前半 / 後半 = first / second half.",
-        "クリ目 = aiming for clear. 時間切れ = enrage. 済 = cleared or already done in context.",
-        "消化 = weekly reclear. 通し = consecutive run through floors. 周回 = farm runs.",
-        "箱 = loot chest. 取り抜け = leave after winning loot. フリロ = free roll.",
-        "飯 = raid food. 1飯 = one food buff duration. 延長 = extend. ラス1 = last pull.",
-        "ワイプ = wipe. ギブ = vote abandon. 解散 = disband. 一旦 = for now.",
-        "よろしくお願いします = greeting or request depending on context. お疲れ様でした = closing thanks.",
-        "どんまい = no worries. すみません = sorry or excuse me. w / www = casual laughter.",
-        "さん = name suffix. かも / たぶん / かな = might / probably / wondering. Retain hedging."
-    ]);
+    // Match the current source only. Unrelated party chatter must not select raid terms.
+    private sealed class Entry(string keywords, string hint)
+    {
+        public readonly string[] Keys = keywords.Split('|');
+        public readonly string Hint = hint;
+    }
 
-    // A last guard on auto-sends. Reject lost, invented or reordered numeric
+    private static readonly Entry[] Glossary =
+    [
+        new("離席|AFK|BRB", "離席 = stepping away temporarily (AFK). No party departure is implied."),
+        new("PT抜け|パーティを抜け|パーティーを抜け|leave the party", "PTを抜ける = leave the party."),
+        new("馬鹿|ばか|バカ|idiot", "馬鹿野郎 / ばかやろう = you idiot. Keep the original tone."),
+        new("ふざけ|フザケ", "ふざけるな = cut it out / cut the crap, depending on tone."),
+        new("頭割|stack|stacks|stacking", "頭割り = stack to share damage."),
+        new("ペア割|pair stacks|light party|ライトパーティー", "ペア割り = pair stacks. ライトパーティー = light party."),
+        new("散開|spread|spreads|spreading", "散開 = spread. 基本散開 = standard spread positions. ゆる散開 = loose spread."),
+        new("ミスっ|ミスし|messed up", "ミスった = I messed up / I messed up my mechanic."),
+        new("時計回り|clockwise|counterclockwise|CCW|CW", "時計回り = clockwise. 反時計回り = counterclockwise."),
+        new("時計散開|clock spot|clock spots|clock positions", "時計散開 = clock positions."),
+        new("北基準|ボス基準|true north|boss relative", "北基準 = arena north. ボス基準 = boss relative."),
+        new("外周|中央|内安置|外安置|center|edge", "外周 / 中央 = edge / center. 内安置 / 外安置 = inside / outside safe."),
+        new("塔|tower|towers", "塔 = tower. 塔踏み = soak towers. 塔処理 = resolve towers."),
+        new("人数指定|enumeration", "人数指定の頭割り = enumeration (exact count)."),
+        new("サイコロ|順番|奇数|偶数|limit cut|odd|even", "サイコロ may mean numbered markers. 順番 = order. 奇数 / 偶数 = odd / even."),
+        new("線取り|誘導|捨て|tether|tethers|bait|drop", "線取り = take a tether. 誘導 = bait or position. 捨てる = drop when describing AoEs."),
+        new("軽減|mitigation|mitigate|mit|mits", "軽減 = mitigation. 軽減回し = mitigation plan."),
+        new("牽制|アドル|リプ|feint|addle|reprisal", "牽制 / アドル / リプ = Feint / Addle / Reprisal."),
+        new("全体|強攻撃|raidwide|tankbuster", "全体 = raidwide when describing damage. 強攻撃 = tankbuster."),
+        new("無敵|invuln|invulnerability", "無敵 = invuln. 無敵受け = take a hit with invulnerability. Preserve who and when."),
+        new("スイッチ|tank swap", "スイッチ = tank swap."),
+        new("戻し|差し込み|蘇生|LB|raise|limit break", "戻し = heal back up. 差し込み = time a heal between hits. 蘇生 = raise. LB = limit break."),
+        new("MT|ST|H1|H2|D1|D2|D3|D4", "MT / ST = main / off tank. H1 / H2 = healers. D1–D4 = DPS assignments."),
+        new("担当|交代|フレキ|優先度|swap|flex|priority", "担当 = assignment. 交代 = swap. フレキ = flex. 優先度 = priority order."),
+        new("近接|遠隔|キャス|暗黒|melee|ranged|caster|DRK", "近接 / 遠隔 / キャス = melee / ranged / caster. 暗黒 = Dark Knight."),
+        new("マクロ|宣言|〆|空き|macro", "マクロ = assignment macro. 宣言 = call a role. 〆 = taken. 空き = open slot."),
+        new("募集|野良|固定|傭兵|PF|pug|static|mercenary", "募集 = recruiting or PF listing. 野良 = pug. 固定 = static. 傭兵 = mercenary."),
+        new("初見|予習|blind|first time", "初見 = first time. 予習済 = studied beforehand. 未予習 = blind/unprepared."),
+        new("練習|安定|前半|後半|prog|practice", "練習 = practice/prog. 安定 = consistent. 前半 / 後半 = first / second half."),
+        new("クリ目|時間切れ|済|enrage|clear", "クリ目 = aiming for clear. 時間切れ = enrage. 済 = cleared or already done."),
+        new("消化|通し|周回|reclear|farm", "消化 = weekly reclear. 通し = consecutive floors. 周回 = farm runs."),
+        new("箱|取り抜け|フリロ|loot|chest", "箱 = loot chest. 取り抜け = leave after winning loot. フリロ = free roll."),
+        new("飯|food buff|raid food", "In raid scheduling, N飯 = N food buff durations. Keep the digit, e.g. もう1飯 = 1 more food buff. Do not infer minutes."),
+        new("延長|ラス1|last pull", "延長 = extend. ラス1 = last pull."),
+        new("ワイプ|ギブ|解散|一旦|wipe|disband", "ワイプ = wipe. ギブ = vote abandon. 解散 = disband. 一旦 = for now."),
+        new("よろしく|お疲れ", "よろしくお願いします = greeting or request. お疲れ様でした = closing thanks."),
+        new("どんまい|すみません|no worries", "どんまい = no worries. すみません = sorry or excuse me."),
+        new("さん", "さん = name suffix."),
+        new("かも|たぶん|多分|かな|might|probably", "かも / たぶん / かな = might / probably / wondering. Retain hedging.")
+    ];
+
+    public static string[] RelevantTerms(string text)
+    {
+        var source = text.Normalize(NormalizationForm.FormKC);
+        return Glossary.Where(entry => entry.Keys.Any(key => Matches(source, key)))
+            .Select(entry => entry.Hint).ToArray();
+    }
+
+    private static bool Matches(ReadOnlySpan<char> source, string key)
+    {
+        if (!char.IsAscii(key[0])) return source.Contains(key, StringComparison.Ordinal);
+        // English abbreviations such as ST must not match inside "just".
+        int start = 0;
+        int offset;
+        while ((offset = source[start..].IndexOf(key, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            int index = start + offset;
+            int end = index + key.Length;
+            if ((index == 0 || !char.IsAsciiLetterOrDigit(source[index - 1])) &&
+                (end == source.Length || !char.IsAsciiLetterOrDigit(source[end])))
+                return true;
+            start = end;
+        }
+        return false;
+    }
+
+    // Check both incoming and outgoing translations. Reject lost, invented or reordered numeric
     // and role tokens. Equivalent full-width forms are common in Japanese.
     [GeneratedRegex(@"MT|ST|H[12]|D[1-4]|[0-9]+(?:\.[0-9]+)?%?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Token();

@@ -153,8 +153,8 @@ using (var engine = new TranslationEngine(raid, raidChat, raidSettings, clock))
     await Send(callout);
     Check(raid.Requests.Count == 1 && raidChat.Sent.Count == 2, "cache still needs an explicit send");
     var terms = string.Join(" ", raid.Requests.Single().Glossary);
-    foreach (var term in new[] { "頭割り", "軽減", "散開", "時計", "塔", "enumeration", "D1", "クリ目", "www", "さん" })
-        Check(terms.Contains(term), $"glossary includes {term}");
+    Check(terms.Contains("塔") && terms.Contains("D1") && terms.Contains("probably") &&
+        !terms.Contains("頭割り") && !terms.Contains("散開"), "only relevant glossary entries");
     clock.Advance(60);
     await Send(callout);
     Check(raid.Requests.Count == 2, "cache TTL");
@@ -214,6 +214,86 @@ using (var engine = new TranslationEngine(repeated, display, new(Say: true, Inco
     await Pump(engine, () => display.Errors.Count == 1);
     Check(display.Local.Count == 3 && display.Errors.Single().Contains("Numbers or roles changed"),
         "hide altered incoming assignments without touching the original");
+}
+
+// Short, context-independent phrases bypass the model only for incoming Japanese → English.
+var phrases = new FakeModel { Result = "I'm leaving the party." };
+var phraseChat = new FakePort();
+using (var engine = new TranslationEngine(phrases, phraseChat,
+    new(IncomingCwls: 1, AdditionalContext: true), clock))
+{
+    foreach (var (source, expected) in new[]
+    {
+        ("離席します", "I'll be AFK."),
+        ("少し離席します。", "I'll be AFK for a bit."),
+        (" もう1飯いけますか？ ", "Can we keep going for 1 more food buff?"),
+        ("もう２飯行ける？", "Can we keep going for 2 more food buffs?"),
+        ("馬鹿野郎", "You idiot!"),
+        ("ばかやろう！", "You idiot!"),
+        ("てめ、ふざけるな！", "Cut the crap, you bastard!")
+    })
+    {
+        int previous = phraseChat.Local.Count;
+        var channel = source.Contains("離席") ? Party : Cwls1;
+        Check(engine.Incoming(channel, "A", source), "matched phrase accepted");
+        engine.Tick();
+        Check(phraseChat.Local.Count == previous + 1 && phraseChat.Local.Last() == (channel, "A", expected),
+            "localized with correct channel and meaning");
+    }
+    Check(phrases.Requests.IsEmpty && phraseChat.Errors.Count == 0 && phraseChat.Sent.Count == 0,
+        "no model, number violation or game send for local phrases");
+
+    async Task<TranslationRequest> Translate(string source, string response)
+    {
+        clock.Advance();
+        phrases.Result = response;
+        int previous = phraseChat.Local.Count;
+        Check(engine.Incoming(Cwls1, "A", source), "model phrase accepted");
+        await Pump(engine, () => phraseChat.Local.Count > previous);
+        Check(phraseChat.Local.Last().Item3 == response, "model output retained");
+        return phrases.Requests.Last();
+    }
+
+    foreach (var (source, response, hint) in new[]
+    {
+        ("離席しますか？", "Are you going AFK?", "AFK"),
+        ("離席しません", "I'm not going AFK.", "AFK"),
+        ("軽減足りてないかも", "We might not have enough mitigation.", "mitigation"),
+        ("次俺が無敵受けします", "I'll invuln the next hit.", "invuln"),
+        ("散開ミスったｗｗ", "I messed up my spread lol", "spread"),
+        ("これ頭割りじゃなかったっけ？", "Wasn't this a stack?", "stack"),
+        ("あと1飯だけなら", "Only if it's 1 more food buff.", "food buff")
+    })
+    {
+        var req = await Translate(source, response);
+        Check(req.Text == source && req.Glossary.Any(h => h.Contains(hint)) &&
+            !req.Glossary.Any(h => h.Contains("tower")), "relevant source hints without unrelated tactics");
+    }
+    var casual = await Translate("楽しかった", "That was fun!");
+    Check(casual.Glossary.Count == 0 && casual.Context.Count == 0, "casual line insulated from earlier raid chat");
+    var reference = await Translate("それでいい", "That works.");
+    Check(reference.Context.Last() == "楽しかった", "referential messages retain rolling context");
+
+    clock.Advance();
+    phrases.Result = "A boss is coming from the north side. Prepare for a stack then spread for the next phase.";
+    engine.Incoming(Cwls1, "A", "おい");
+    await Pump(engine, () => phraseChat.Errors.Count == 1);
+    Check(phraseChat.Errors.Last().Contains("unusually long"), "reject invented paragraph on short message");
+    clock.Advance(6);
+    await Translate("おい", "Hey!");
+    clock.Advance(30); // Allow the next incoming error notice.
+    phrases.Result = "Can we do 2 more food buffs?";
+    engine.Incoming(Cwls1, "A", "あと1飯いける？");
+    await Pump(engine, () => phraseChat.Errors.Count == 2);
+    Check(phraseChat.Errors.Last().Contains("Numbers or roles changed"), "food counts still validated");
+}
+using (var engine = new TranslationEngine(phrases, phraseChat, new(ReadLanguage: "French"), clock))
+{
+    int previous = phrases.Requests.Count;
+    phrases.Result = "Je m'absente.";
+    engine.Incoming(Party, "A", "離席します");
+    await Pump(engine, () => phraseChat.Local.Last().Item3 == phrases.Result);
+    Check(phrases.Requests.Count == previous + 1, "other targets use the model");
 }
 
 var handler = new FakeHttpHandler();
@@ -285,7 +365,7 @@ foreach (var scope in new[] { IncomingScope.General, IncomingScope.AllPlayers })
     Check(!engine.Incoming(Tell, "A", "内緒"), "no automatic opt-in to private chat");
     engine.Tick();
     Check(network.Calls == 0, "no API request for English, punctuation, emoji or private tells");
-    foreach (string jp in new[] { "軽減", "H1 よろしく", "ｱﾘｶﾞﾄｳ", "アリガトウ" })
+    foreach (string jp in new[] { "軽減", "H1 よろしく", "ｱﾘｶﾞﾄｳ", "アリガトウ", "それでお願い" })
     {
         clock.Advance();
         int previous = network.Calls;
@@ -294,7 +374,7 @@ foreach (var scope in new[] { IncomingScope.General, IncomingScope.AllPlayers })
         Check(network.LastContext.All(ChatText.ContainsJapanese) && !network.LastContext.Contains("日本語"),
             "only matching source bodies are sent in context");
     }
-    Check(network.Calls == 4 && network.LastContext.SequenceEqual(["軽減", "H1 よろしく", "ｱﾘｶﾞﾄｳ"])
+    Check(network.Calls == 5 && network.LastContext.SequenceEqual(["軽減", "H1 よろしく", "ｱﾘｶﾞﾄｳ", "アリガトウ"])
         && output.Sent.Count == 0, "incoming filtering precedes context, API and display");
 }
 Console.WriteLine("Core queue, safety and mocked Responses API tests passed.");

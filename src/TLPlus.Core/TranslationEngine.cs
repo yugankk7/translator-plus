@@ -51,7 +51,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     private readonly CancellationTokenSource stop = new();
     private Job? outgoing;
     private Job? active;
-    private sealed record Outcome(string? Text, string? Error, bool Cached = false);
+    private sealed record Outcome(string? Text, string? Error, bool Reused = false);
     private Task<Outcome>? work;
     private long? lastStart;
     private long? lastError;
@@ -73,8 +73,11 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (recent.Count == 32) recent.Dequeue();
         recent.Enqueue((channel, speaker, text, now));
 
+        var terms = RaidLanguage.RelevantTerms(text);
+        var source = settings.EffectiveSource;
+        var context = JapaneseChat.NeedsContext(source, text, terms) ? memory.Snapshot(channel, now) : [];
         incoming.Enqueue(new(channel, speaker, new(Direction.Incoming, text, settings.ReadLanguage,
-            memory.Snapshot(channel, now), RaidLanguage.Glossary, settings.EffectiveSource), now));
+            context, terms, source), now));
         memory.RememberIncoming(channel, text, now);
         return true;
     }
@@ -92,7 +95,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         {
             var now = clock.GetTimestamp();
             outgoing = new(settings.Destination, null, new(Direction.Outgoing, text, settings.WriteLanguage,
-                memory.Snapshot(settings.Destination, now), RaidLanguage.Glossary), now);
+                memory.Snapshot(settings.Destination, now), RaidLanguage.RelevantTerms(text)), now);
         }
     }
 
@@ -136,10 +139,15 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
             return;
         }
 
+        if (JapaneseChat.LocalEnglish(next.Request) is string local)
+        {
+            Deliver(next, new Outcome(local, null, Reused: true));
+            return;
+        }
         lastStart = clock.GetTimestamp();
         if (memory.Find(next.Channel, next.Request) is string cached)
         {
-            Deliver(next, new Outcome(cached, null, Cached: true));
+            Deliver(next, new Outcome(cached, null, Reused: true));
             return;
         }
         active = next;
@@ -166,6 +174,10 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (sending && job.Request.TargetLanguage.Equals("Japanese", StringComparison.OrdinalIgnoreCase) &&
             !ChatText.ContainsJapanese(result))
             return "No Japanese script in the translation.";
+        // A short callout should never expand into a paragraph of invented instructions.
+        int length = job.Request.Text.Trim().Length;
+        if (length <= 12 && result.Trim().Length > 24 + 6 * length)
+            return "Translation is unusually long for this message.";
         if (!RaidLanguage.PreservesAssignments(job.Request.Text, result))
             return "Numbers or roles changed.";
         return null;
@@ -190,7 +202,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
             return;
         }
 
-        if (!outcome.Cached) memory.Store(job.Channel, job.Request, result);
+        if (!outcome.Reused) memory.Store(job.Channel, job.Request, result);
         if (incomingJob)
         {
             chat.ShowLocal(job.Channel, job.Speaker!, result);

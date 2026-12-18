@@ -27,16 +27,18 @@
 
 ## Validation gates
 
-- v0.1.1 (`f901025` on main) is the recovery point. The owner loaded it in FFXIV and confirmed outgoing English → Japanese in CWLS 2. Party and incoming chat still need live tests.
+- v0.1.1 (`f901025` on main) is the recovery point. The owner loaded it in FFXIV and confirmed outgoing English → Japanese in CWLS 2. Outgoing Party still needs live testing.
 - v0.1.2 adds destination inspection and actionable errors. The API 15 `IChatGui` exposes chat events and printing. Neither an incoming log type nor a visible tab identifies the compose target. Keep fixed destinations until a supported source can identify the target at enqueue and revalidate it at send, including temporary overrides. Never fall back on a mismatch.
 - Distribution uses a separate test feed and draft-only release workflow. Require a Windows install, upgrade and rollback test before a stable release. Keep the plugin internal name and version ordering consistent.
 - v0.2.0 adds a Japanese raid/PF glossary, six-line rolling context, opt-in context for Say and individual CWLS channels, and a bounded session cache. Check role and number consistency on both paths. Validate meaning with bilingual players, including ambiguous, negative and uncertain callouts. See the [live checklist](README.md#windows-owner-checklist).
 
 - v0.2.1 adds Japanese General and all-player modes. Existing subscriptions remain selected after upgrade. Test the read-only first-panel check on Windows with hidden channels, wrapping, busy chat, incoming tells, NPC dialogue and Japanese system text. Confirm that English crafting lines cause zero translation requests. Keep the extra channels receive-only.
 
+- v0.2.2 responds to in-game feedback confirming native incoming Party and CWLS 1 display. It narrows glossary and context usage, adds curated Japanese → English whole-phrase translations and rejects extreme expansions of short lines. Verify the AFK versus party departure distinction, raid food questions, casual chat after raid calls, and the unchanged number and role checks in game.
+
 ## Phase 3 design only — blocked on validation
 
-No collection, persistent storage or automatic learning is enabled in v0.2.1. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
+No collection, persistent storage or automatic learning is enabled in v0.2.2. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
 
 ### Eligibility and trust
 
