@@ -1,0 +1,10 @@
+{
+  "Author": "yugankk7",
+  "Name": "TL+",
+  "Punchline": "Translate player chat and send a translation with /tl.",
+  "Description": "Shows translations in native chat. Configure a personal OpenAI key and chat channels in settings before use.",
+  "ApplicableVersion": "any",
+  "DalamudApiLevel": 15,
+  "RepoUrl": "https://github.com/yugankk7/translator-plus",
+  "Tags": ["chat", "translation"]
+}

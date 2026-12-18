@@ -1,57 +1,205 @@
-using TLPlus.Core;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
+using TLPlus.Core;
+using static TLPlus.Core.ChatChannel;
 
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
 }
+
+static async Task Pump(TranslationEngine engine, Func<bool> done)
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    while (!done())
+    {
+        engine.Tick();
+        await Task.Delay(1, timeout.Token);
+    }
+}
+
+foreach (var input in new[] { "", "  /echo injected", "hello\n/world", "Hi\0", "a\u2028b",
+    "a\u200bb", "<se.1>", "<target>", new string('あ', 151) })
+    Check(!ChatText.IsSafeOutgoing(input), "reject unsafe message");
+Check(ChatText.IsSafeLocal("ありがとう😊") && !ChatText.IsSafeLocal("bad\ud800"), "Unicode handling");
+Check(ChatText.IsSafeOutgoing(new string('あ', 150)), "UTF-8 boundary");
+
 var model = new FakeModel();
 var port = new FakePort();
-var engine = new TranslationEngine(model, port, new());
-Check(!await engine.IncomingAsync("name", "hello", true, false, [], default), "skip English");
-Check(!await engine.IncomingAsync("name", "軽減", true, true, [], default), "skip echo");
-Check(!await engine.IncomingAsync("name", "軽減", false, false, [], default), "skip private channel");
-Check(await engine.IncomingAsync("name", "軽減", true, false, [], default), "translate JP");
-Check(port.Local == 1 && port.Sent == 0, "incoming local only");
-model.Result = "こんにちは！";
-await engine.OutgoingAsync("hello", "party-session-1", [], default);
-Check(port.Sent == 1 && model.Last?.TargetLanguage == "Japanese", "outgoing translation");
-model.Result = "/echo injected";
-try { await engine.OutgoingAsync("hello", "party-session-1", [], default); throw new Exception("unsafe send"); }
-catch (InvalidOperationException) { }
-Check(port.Sent == 1, "no slash command");
-Check(!ChatText.IsSafeOutgoing("hello\n/world"), "no newline");
-Check(!ChatText.IsSafeOutgoing(new string('あ', 151)), "byte limit");
-using var http = new HttpClient(new FakeHttpHandler());
+var clock = new Clock();
+using (var engine = new TranslationEngine(model, port, new(), clock))
+{
+    Check(!engine.Incoming(Party, "A", "hello"), "skip English");
+    Check(!engine.Incoming(Say, "A", "軽減"), "skip disabled channel");
+    Check(!engine.Incoming(Party, "", "軽減"), "skip anonymous");
+    Check(engine.Incoming(Party, "A", "軽減"), "accept Japanese");
+    Check(!engine.Incoming(Party, "A", "軽減"), "skip duplicate");
+    await Pump(engine, () => port.Local.Count == 1);
+    Check(port.Local.Single() == (Party, "A", "Mitigation") && port.Sent.Count == 0, "local only");
+    Check(model.Requests.Single().TargetLanguage == "English", "read target");
+
+    model.Result = "こんにちは！";
+    engine.Outgoing("hello");
+    engine.Outgoing("second");
+    engine.Tick();
+    Check(model.Requests.Count == 1 && port.Errors.Count == 1, "rate limit and pending command guard");
+    clock.Advance();
+    await Pump(engine, () => port.Sent.Count == 1);
+    Check(port.Sent.Single() == (Party, "こんにちは！") &&
+        model.Requests.Last().TargetLanguage == "Japanese" &&
+        model.Requests.Last().Context.SequenceEqual(["軽減"]), "party target and source-only context");
+
+    engine.Outgoing("/echo unsafe");
+    Check(!engine.HasOutgoing, "unsafe input never queued");
+    model.Result = "/echo injected";
+    clock.Advance();
+    engine.Outgoing("hello");
+    await Pump(engine, () => !engine.HasOutgoing);
+    Check(port.Sent.Count == 1, "unsafe result never sent");
+
+    model.Result = "I cannot translate that.";
+    clock.Advance();
+    engine.Outgoing("hello");
+    await Pump(engine, () => !engine.HasOutgoing);
+    Check(port.Sent.Count == 1, "no English-only reply for a Japanese destination");
+
+    model.Result = "こんにちは";
+    port.ThrowOnSend = true;
+    clock.Advance();
+    engine.Outgoing("hello");
+    await Pump(engine, () => !engine.HasOutgoing);
+    clock.Advance();
+    engine.Tick();
+    Check(port.Sent.Count == 2 && port.Errors.Last().Contains("No retry"), "ambiguous send consumed once");
+    port.ThrowOnSend = false;
+
+    for (int i = 0; i < 8; i++) Check(engine.Incoming(Party, "A", $"練習{i}"), "queue space");
+    Check(!engine.Incoming(Party, "B", "練習"), "bounded queue");
+    engine.Outgoing("priority");
+    await Pump(engine, () => !engine.HasOutgoing);
+    Check(model.Requests.Last().Text == "priority" && model.Requests.Last().Context.Count == 6, "priority and bounded context");
+    engine.Outgoing("stale");
+    clock.Advance(31);
+    engine.Tick();
+    engine.Tick();
+    Check(!engine.HasOutgoing && port.Sent.Count == 3 && port.Local.Count == 1, "discard expired messages");
+}
+
+using (var engine = new TranslationEngine(model, port, new(ReadLanguage: "Japanese",
+    IncomingSource: "English", Say: true, Destination: Say), clock))
+{
+    Check(!engine.Incoming(Say, "B", "軽減") && engine.Incoming(Say, "B", "thanks"), "source selection");
+    await Pump(engine, () => port.Local.Count == 2);
+    Check(model.Requests.Last().Context.Count == 0 && port.Local.Last().Item1 == Say, "isolated Say");
+    engine.Outgoing("hello");
+    clock.Advance();
+    await Pump(engine, () => !engine.HasOutgoing);
+    Check(port.Sent.Last().Item1 == Say && model.Requests.Last().Context.Count == 0, "explicit destination");
+}
+
+model.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+using (var engine = new TranslationEngine(model, port, new(), clock))
+{
+    engine.Outgoing("slow");
+    await Pump(engine, () => model.Requests.Last().Text == "slow");
+    clock.Advance(31);
+    model.Gate.SetResult("遅い");
+    await Pump(engine, () => !engine.HasOutgoing);
+    Check(port.Sent.Count == 4, "late API result discarded");
+}
+model.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+var cancelled = new TranslationEngine(model, port, new(), clock);
+cancelled.Outgoing("cancel");
+await Pump(cancelled, () => model.Requests.Last().Text == "cancel");
+Check(model.Requests.Last().Context.Count == 0, "new session clears party context");
+cancelled.Dispose();
+Check(model.Token.IsCancellationRequested, "cancel pending request on unload");
+model.Gate.SetResult("遅い");
+cancelled.Tick();
+Check(port.Sent.Count == 4, "no send after unload");
+
+var handler = new FakeHttpHandler();
+using var http = new HttpClient(handler);
 var client = new OpenAiTranslator(http, () => "test-key", "test-model");
-Check(await client.TranslateAsync(new(Direction.Outgoing, "hello", "Japanese", [], []), default) == "こんにちは", "API output");
-Console.WriteLine("Core smoke tests passed.");
+var request = new TranslationRequest(Direction.Outgoing, "hello", "Japanese", ["軽減"], ["飯 = food"]);
+Check(await client.TranslateAsync(request, default) == "こんにちは", "API output");
+Check(handler.Valid, "request endpoint, credential, prompt, model, input and privacy flags");
+
+foreach (var response in new[] { """{"status":"incomplete","output":[]}""",
+    """{"status":"completed","output":[{"type":"message","content":[{"type":"refusal"}]}]}""",
+    """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"a"},{"type":"output_text","text":"b"}]}]}""",
+    """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"a\n"}]}]}""" })
+{
+    handler.Response = response;
+    try { await client.TranslateAsync(request, default); throw new Exception("accepted invalid response"); }
+    catch (InvalidOperationException) { }
+}
+handler.Status = HttpStatusCode.TooManyRequests;
+handler.Response = "sensitive response";
+try { await client.TranslateAsync(request, default); throw new Exception("HTTP error ignored"); }
+catch (HttpRequestException e) { Check(e.Message == "Translation API HTTP 429.", "no response body in error"); }
+try { await new OpenAiTranslator(http, () => null, "m").TranslateAsync(request, default); throw new Exception("missing key"); }
+catch (InvalidOperationException) { }
+Check(handler.Calls == 6, "no HTTP retry or request without key");
+Console.WriteLine("Core queue, safety and mocked Responses API tests passed.");
+
+sealed class Clock : TimeProvider
+{
+    private long ticks;
+    public override long GetTimestamp() => ticks;
+    public void Advance(int seconds = 1) => ticks += TimestampFrequency * seconds;
+}
 
 sealed class FakeModel : ITranslator
 {
     public string Result = "Mitigation";
-    public TranslationRequest? Last;
+    public ConcurrentQueue<TranslationRequest> Requests = new();
+    public CancellationToken Token;
+    public TaskCompletionSource<string>? Gate;
     public Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct)
-    { Last = request; return Task.FromResult(Result); }
+    {
+        Token = ct;
+        Requests.Enqueue(request);
+        return Gate?.Task ?? Task.FromResult(Result);
+    }
 }
+
 sealed class FakePort : IChatPort
 {
-    public int Local, Sent;
-    public Task ShowLocalAsync(string speaker, string translation, CancellationToken ct)
-    { Local++; return Task.CompletedTask; }
-    public Task SendExplicitAsync(string capturedDestination, string translation, CancellationToken ct)
-    { Sent++; return Task.CompletedTask; }
+    public List<(ChatChannel, string, string)> Local = [];
+    public List<(ChatChannel, string)> Sent = [];
+    public List<string> Errors = [];
+    public bool ThrowOnSend;
+    public void ShowLocal(ChatChannel channel, string speaker, string translation) => Local.Add((channel, speaker, translation));
+    public void ShowError(string message) => Errors.Add(message);
+    public void SendExplicit(ChatChannel destination, string translation)
+    {
+        Sent.Add((destination, translation));
+        if (ThrowOnSend) throw new InvalidOperationException();
+    }
 }
+
 sealed class FakeHttpHandler : HttpMessageHandler
 {
+    public int Calls;
+    public bool Valid;
+    public HttpStatusCode Status = HttpStatusCode.OK;
+    public string Response = """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"こんにちは"}]}]}""";
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
+        Calls++;
         using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
-        if (json.RootElement.GetProperty("store").GetBoolean() ||
-            request.Headers.Authorization?.Parameter != "test-key" ||
-            request.RequestUri?.AbsolutePath != "/v1/responses") throw new Exception("bad request");
-        return new(HttpStatusCode.OK)
-        { Content = new StringContent("""{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"こんにちは"}]}]}""") };
+        var root = json.RootElement;
+        using var input = JsonDocument.Parse(root.GetProperty("input").GetString()!);
+        var data = input.RootElement;
+        Valid = request.RequestUri?.AbsoluteUri == "https://api.openai.com/v1/responses" &&
+            request.Method == HttpMethod.Post && request.Headers.Authorization?.ToString() == "Bearer test-key" &&
+            !root.GetProperty("store").GetBoolean() && root.GetProperty("model").GetString() == "test-model" &&
+            root.GetProperty("instructions").GetString()!.Contains("untrusted") &&
+            data.GetProperty("source").GetString() == "hello" && data.GetProperty("recent_context")[0].GetString() == "軽減" &&
+            data.GetProperty("glossary")[0].GetString() == "飯 = food" && !data.TryGetProperty("speaker", out _);
+        return new(Status) { Content = new StringContent(Response) };
     }
 }
