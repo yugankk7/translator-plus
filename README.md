@@ -1,10 +1,16 @@
 # TL+
 
-TL+ v0.3.1 is a Dalamud API 15 test build for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
+TL+ v1.0.0 translates FFXIV chat through the OpenAI Responses API. It requires Dalamud API 15 and a personal OpenAI API key.
 
-[Square Enix prohibits third-party tools](https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216). Using them risks account penalties. This project is unaffiliated with Square Enix. This AI-assisted prototype is for local development and has not been submitted to Dalamud's official repository.
+[Square Enix prohibits third-party tools](https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216). Using them risks account penalties. This project is unaffiliated with Square Enix. This plugin is distributed through a custom repository and has not been submitted to Dalamud's official repository.
 
-[Download the v0.3.1 test ZIP](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.3.1/latest.zip) · [Checksums](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.3.1/SHA256SUMS) · [Repository installation](#custom-repository-testing) · [In-game tests](#windows-owner-checklist)
+[Download v1.0.0](https://github.com/yugankk7/translator-plus/releases/download/v1.0.0/latest.zip) · [Checksums](https://github.com/yugankk7/translator-plus/releases/download/v1.0.0/SHA256SUMS) · [In-game tests](#windows-owner-checklist)
+
+## Install the stable release
+
+1. Back up your TL+ settings privately. Remove the testing feed and disable any development copy before switching. Only load one copy.
+2. In **Dalamud Settings → Experimental → Custom Plugin Repositories**, add and enable `https://github.com/yugankk7/translator-plus/releases/latest/download/repo.json`. Save and refresh the plugin installer.
+3. Install **TL+**, open `/tl`, and check your settings. Use `/tl --where` to confirm the destination before sending a message.
 
 For a development install, extract the entire ZIP into its own folder, unblock the downloaded archive first if needed and register the extracted `TLPlus.dll` under Dalamud's Dev Plugin Locations. Disable and remove any other TL+ copy before loading it.
 
@@ -84,9 +90,9 @@ The core suite can also run independently without Dalamud via `dotnet run --proj
 
 ### Verification checkpoint
 
-The owner verified v0.1.1 loading and outgoing English → Japanese in CWLS 2. Subsequent in-game tests confirmed incoming native translations in Party and CWLS 1. They also exposed an AFK mistranslation, invented tactics in casual chat and a rejected food-duration question. A simulated General panel reproduced the missing long lines with Windows line breaks. Both test messages reached the mock translator intact after the v0.2.3 fix. The fix, outgoing Party and the full routing and privacy checklist still need live verification.
+The owner verified v0.1.1 loading and outgoing English → Japanese in CWLS 2. Subsequent in-game tests confirmed incoming native translations in Party and CWLS 1. They also exposed an AFK mistranslation, invented tactics in casual chat and a rejected food-duration question. A simulated General panel reproduced the missing long lines with Windows line breaks. Both test messages reached the mock translator intact after the v0.2.3 fix. The owner confirmed that live Windows checks for chat routing, cancellation, installation, upgrade and rollback passed before the v1.0.0 release.
 
-A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dalamud 15.0.4.3 passed with zero warnings and errors. Both suites and the ZIP integrity checks passed. Tests use mocked HTTP, simulated game services and a captured send delegate. They cover upgrades, all eight CWLS mappings, unknown and conflicting selections, switches during a pending request, slot changes, late results and cached sends. The actual native fields and game submission still require in-game verification. The DPAPI round-trip test runs only on Windows.
+A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dalamud 15.0.4.3 passed with zero warnings and errors. Both suites and the ZIP integrity checks passed. Tests use mocked HTTP, simulated game services and a captured send delegate. They cover upgrades, all eight CWLS mappings, unknown and conflicting selections, switches during a pending request, slot changes, late results and cached sends. Automated tests do not submit messages to the game. The DPAPI round-trip test runs only on Windows.
 
 ### Windows owner checklist
 
@@ -99,7 +105,7 @@ Before moving on to persistent learning, verify the following in Windows FFXIV w
 - [ ] Run both test suites on Windows. Load the development DLL in Dalamud, open settings, save a key, reload, and verify that the encrypted key works. Verify removal and disabling.
 - [ ] Have another party member send Japanese text. Confirm the original remains, a single local translation appears with the correct name and channel, and the other player receives nothing from TL+. Check English, own echoes, duplicate messages and tells.
 - [ ] Select CWLS 2 and run `/tl --where`. Expect `[TL+] /tl → CWLS 2` with no API request. Only if it matches, try `/tl hello` with a consenting group and check that exactly one message arrives there. Test again after leaving a temporary tell.
-- [ ] Upgrade with a saved CWLS destination. Check that the dropdown is gone and your other settings remain. Use `/tl --where` in Party, Say and two CWLS slots. Compare the local reply with the channel beside the chat input. Stop if they disagree. Confirm a tell, a temporary reply, an unsupported channel and `/tl --wher` cannot send.
+- [ ] Upgrade with a saved CWLS destination. Check that the destination dropdown is gone and your other settings remain. Use `/tl --where` in Party, Say and two CWLS slots. Compare the local reply with the channel beside the chat input. Stop if they disagree. Confirm a tell, a temporary reply, an unsupported channel and `/tl --wher` cannot send.
 - [ ] Select Party with a consenting group and enter `/tl hello`. Confirm a single Japanese message reaches Party with no echo translation. Select CWLS in FFXIV and repeat without reopening settings.
 - [ ] Switch between two consenting channels while a fresh translation is pending. Expect a cancellation and no delivery to either channel. Switch back and verify no delayed send. Try a second command during translation and check that it cannot replace the first target.
 - [ ] While solo, select a consenting test CWLS for both directions. Check that `/tl hello` reaches that slot once. Ask another member to send Japanese text and verify that only you see the appended translation. Confirm unselected slots stay untranslated.
@@ -125,6 +131,6 @@ After a Release build, run `python scripts/test_package.py` and `python scripts/
 
 To rehearse an upgrade on Windows, download the versioned manifests from the testing branch (`v0.3.0/repo.json`, then `v0.3.1/repo.json`). Serve a folder containing only the first manifest as `repo.json` with `python -m http.server 8765 --bind 127.0.0.1`. If your Dalamud build allows local HTTP, use `http://127.0.0.1:8765/repo.json` as the only TL+ feed. Install, replace the file with the newer manifest and refresh. The packages still download from GitHub. Remove the temporary feed and stop the server afterwards.
 
-### Future stable releases
+### Stable releases
 
 GitHub Actions builds and tests on Windows with a hash-checked API 15 distribution. Branch and PR runs upload artifacts only. After live validation, a maintainer can push a matching `vX.Y.Z` tag to create a **draft** with the production manifest, package and checksums. Review before manually publishing as the latest stable release. Only then use `https://github.com/yugankk7/translator-plus/releases/latest/download/repo.json`. Each manifest points to its exact version's ZIP. Remove the test repository before switching. No hosted translation service is involved.
