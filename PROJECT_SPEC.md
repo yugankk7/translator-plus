@@ -40,9 +40,11 @@
 
 - v0.3.0 removes the saved destination. Use the API 15 client structures `AgentChatLog.CurrentChannel` and `RaptureShellModule.ChatType` on the framework thread. Require agreement and reject conflicting temporary state. Verify CWLS entries locally via `InfoProxyCrossWorldLinkshell`. Compare the selection through submission, including cached sends. Verify native IDs, Party membership, solo CWLS, temporary tells and cancellation in Windows before stable release.
 
+- v0.3.1 fixes the false temporary target warning observed with CWLS 2 on v0.3.0. The shell reports `TempChatType == -2` outside a temporary reply, consistent with [ExtraChat’s description of the reply sequence](https://github.com/beer-psi/ExtraChat/blob/3993141eeb863e9db1982887f1bc36c75bc927a0/client/ExtraChat/GameFunctions.cs). Require this idle state, no temporary command or tell details, and matching native channels. Test the local preview, delivery, cancellation and return from a temporary reply in game.
+
 ## Phase 3 design only — blocked on validation
 
-No collection, persistent storage or automatic learning is enabled in v0.3.0. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
+No collection, persistent storage or automatic learning is enabled in v0.3.1. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
 
 ### Eligibility and trust
 

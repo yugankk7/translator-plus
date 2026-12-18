@@ -1,10 +1,10 @@
 # TL+
 
-TL+ v0.3.0 is a Dalamud API 15 test build for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
+TL+ v0.3.1 is a Dalamud API 15 test build for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
 
 [Square Enix prohibits third-party tools](https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216). Using them risks account penalties. This project is unaffiliated with Square Enix. This AI-assisted prototype is for local development and has not been submitted to Dalamud's official repository.
 
-[Download the v0.3.0 test ZIP](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.3.0/latest.zip) · [Checksums](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.3.0/SHA256SUMS) · [Repository installation](#custom-repository-testing) · [In-game tests](#windows-owner-checklist)
+[Download the v0.3.1 test ZIP](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.3.1/latest.zip) · [Checksums](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.3.1/SHA256SUMS) · [Repository installation](#custom-repository-testing) · [In-game tests](#windows-owner-checklist)
 
 For a development install, extract the entire ZIP into its own folder, unblock the downloaded archive first if needed and register the extracted `TLPlus.dll` under Dalamud's Dev Plugin Locations. Disable and remove any other TL+ copy before loading it.
 
@@ -32,6 +32,8 @@ Both broader modes check the **message body** locally before queuing or calling 
 General mode is experimental. The game does not attach a tab identifier to chat events. TL+ checks for an increase in matching lines on the first panel over the next 1.5 seconds. TL+ removes visual line wraps for this local comparison while preserving boundaries between posts. A matching event supplies the original body, even when it spans several rows. TL+ never uploads a panel snapshot. Scrolling back, hidden panels, formatting, repeated lines or a busy log can prevent a reliable match. Identical text can be ambiguous. If the panel is unavailable, General skips the event. Use **All player channels (Japanese)** if you want player chat independently of panel visibility. API costs can increase in busy areas or on a Japanese client.
 
 ### Check before sending
+
+**v0.3.1 fixes the false “Temporary chat target (-2)” warning.** If v0.3.0 blocked a normal channel, update and run `/tl --where` again. Existing settings can stay as they are.
 
 Use `/tl --where` for a local preview without an API request or game submission. The General, Battle and other log tabs control what you see. The selector beside the text input controls where you send. A preview does not lock the channel for a later command. Arguments starting with `--` are reserved.
 
@@ -95,6 +97,7 @@ Before moving on to persistent learning, verify the following in Windows FFXIV w
 - [ ] Check English crafting spam, punctuation, a Japanese NPC line, wrapped text, switching tabs and tells with the private option off and on. Confirm the outgoing destination stays unchanged.
 - [ ] Run both test suites on Windows. Load the development DLL in Dalamud, open settings, save a key, reload, and verify that the encrypted key works. Verify removal and disabling.
 - [ ] Have another party member send Japanese text. Confirm the original remains, a single local translation appears with the correct name and channel, and the other player receives nothing from TL+. Check English, own echoes, duplicate messages and tells.
+- [ ] Select CWLS 2 and run `/tl --where`. Expect `[TL+] /tl → CWLS 2` with no API request. Only if it matches, try `/tl hello` with a consenting group and check that exactly one message arrives there. Test again after leaving a temporary tell.
 - [ ] Upgrade with a saved CWLS destination. Check that the dropdown is gone and your other settings remain. Use `/tl --where` in Party, Say and two CWLS slots. Compare the local reply with the channel beside the chat input. Stop if they disagree. Confirm a tell, a temporary reply, an unsupported channel and `/tl --wher` cannot send.
 - [ ] Select Party with a consenting group and enter `/tl hello`. Confirm a single Japanese message reaches Party with no echo translation. Select CWLS in FFXIV and repeat without reopening settings.
 - [ ] Switch between two consenting channels while a fresh translation is pending. Expect a cancellation and no delivery to either channel. Switch back and verify no delayed send. Try a second command during translation and check that it cannot replace the first target.
@@ -102,7 +105,7 @@ Before moving on to persistent learning, verify the following in Windows FFXIV w
 - [ ] Change party or settings while a request is in flight. Verify cancellation, no stale delivery and no context carried forward. Also test an invalid key, a missing party, logout and plugin unload.
 - [ ] In a consenting group, try `D1は2番の塔かも`, `次は頭割りじゃなくて散開です` and `リプお願いできますか？`. Check for D1, tower 2, uncertainty, spread instead of stack, and a request for Reprisal. Test `/tl H1 and H2 might need mitigation at 50%` and verify roles, percent and uncertainty.
 - [ ] Test Party and two CWLS slots with different assignments and short follow-ups. Confirm independent context with the additional option on and off. Repeat after changing party and after two minutes. Check that a translation never triggers another send.
-- [ ] Test a repository installation, v0.2.3 → v0.3.0 upgrade, reload and rollback. Confirm exactly one TL+ entry and one `/tl` handler.
+- [ ] Test a repository installation, v0.3.0 → v0.3.1 upgrade, reload and rollback. Confirm exactly one TL+ entry and one `/tl` handler.
 
 See [PROJECT_SPEC.md](PROJECT_SPEC.md) for the roadmap and the validation gate for persistent learning.
 
@@ -119,7 +122,7 @@ The separate testing feed contains experimental builds. Check the source and ins
 
 After a Release build, run `python scripts/test_package.py` and `python scripts/package.py --testing` with Python 3.10+. This stages `dist/latest.zip`, `dist/repo.json` and checksums. The generator validates the SDK package against its runtime dependencies, API and version. The test feed refers to versioned ZIPs on the separate `tlplus-testing` branch. Stage all three files under `vX.Y.Z/` and copy the new manifest to the branch root in one commit. Keep old packages for cached manifests. Never replace a ZIP for an existing version.
 
-To rehearse an upgrade on Windows, download the versioned manifests from the testing branch (`v0.2.3/repo.json`, then `v0.3.0/repo.json`). Serve a folder containing only the first manifest as `repo.json` with `python -m http.server 8765 --bind 127.0.0.1`. If your Dalamud build allows local HTTP, use `http://127.0.0.1:8765/repo.json` as the only TL+ feed. Install, replace the file with the newer manifest and refresh. The packages still download from GitHub. Remove the temporary feed and stop the server afterwards.
+To rehearse an upgrade on Windows, download the versioned manifests from the testing branch (`v0.3.0/repo.json`, then `v0.3.1/repo.json`). Serve a folder containing only the first manifest as `repo.json` with `python -m http.server 8765 --bind 127.0.0.1`. If your Dalamud build allows local HTTP, use `http://127.0.0.1:8765/repo.json` as the only TL+ feed. Install, replace the file with the newer manifest and refresh. The packages still download from GitHub. Remove the temporary feed and stop the server afterwards.
 
 ### Future stable releases
 

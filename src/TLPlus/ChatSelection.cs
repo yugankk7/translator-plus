@@ -7,16 +7,22 @@ namespace TLPlus;
 
 // These are compose IDs, not XivChatType log values. Retain the CWLS identity
 // only for the pending command, never in settings, diagnostics or API requests.
-internal readonly record struct ChatSelection(int Input, int Shell, int Temporary = -1,
+internal readonly record struct ChatSelection(int Input, int Shell, int Temporary,
     bool HasOverride = false, string? CwlsName = null, uint Foundation = 0, ushort Membership = 0)
 {
+    // Outside a /reply sequence the shell leaves TempChatType at -2.
+    // During a reply it can hold the previous channel, even the selected one.
+    private const int NoTemporaryChannel = -2;
+
     public ChatChannel? Resolve(out string? error)
     {
         error = null;
         if (Input != Shell)
             error = $"Chat input ({Input}) and game channel ({Shell}) disagree. Reselect the channel.";
-        else if (HasOverride || (Temporary is not (-1 or 0) && Temporary != Input))
+        else if (Temporary != NoTemporaryChannel)
             error = $"Temporary chat target ({Temporary}). Select a regular channel first.";
+        else if (HasOverride)
+            error = "Temporary command or tell details present. Clear the reply and reselect your channel.";
         else if (Input == 1) return ChatChannel.Say;
         else if (Input == 2) return ChatChannel.Party;
         else if (Input is >= 9 and <= 16)
