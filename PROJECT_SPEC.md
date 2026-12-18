@@ -31,3 +31,26 @@
 - v0.1.2 adds destination inspection and actionable errors. The API 15 `IChatGui` exposes chat events and printing. Neither an incoming log type nor a visible tab identifies the compose target. Keep fixed destinations until a supported source can identify the target at enqueue and revalidate it at send, including temporary overrides. Never fall back on a mismatch.
 - Distribution uses a separate test feed and draft-only release workflow. Require a Windows install, upgrade and rollback test before a stable release. Keep the plugin internal name and version ordering consistent.
 - v0.2.0 adds a Japanese raid/PF glossary, six-line rolling context, opt-in context for Say and individual CWLS channels, and a bounded session cache. Check role and number consistency on both paths. Validate meaning with bilingual players, including ambiguous, negative and uncertain callouts. See the [live checklist](README.md#windows-owner-checklist).
+
+## Phase 3 design only — blocked on validation
+
+No collection, persistent storage or automatic learning is enabled in v0.2.0. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
+
+### Eligibility and trust
+
+- Learning would be opt-in per language pair and source channel. Only accept a verified human-authored source fragment from the original player event, before translation. Keep that input path separate from translator output, cache values, local messages, commands and own echoes. Never mine the conversation buffer, use a generated translation as a target label or infer human authorship solely from a chat channel.
+- External tools can post generated text as player chat. If origin is uncertain, skip it. Require human confirmation of provenance and meaning before saving a candidate. Exclude tells, macros, links, names, coordinates, identifiers, long phrases, commands and suspected spam. Fail closed if safe extraction is uncertain.
+- Treat every candidate, correction and import as untrusted data. Normalize and limit lengths, reject control characters and command syntax, parameterize SQLite queries and provide only a few relevant, validated pairs in a structured data field. Never interpolate them into system instructions or routing logic. Apply the same output validation and destination checks after retrieval.
+
+### Evidence and edits
+
+- Track one independent observation per normalized term, sense, scope and session. Deduplicate repeats in memory without storing speaker hashes. A source occurrence supports usage frequency only. A bilingual human must confirm the meaning. Require multiple sessions to limit repetition attacks.
+- Proposed starting rule for review is at least three corroborating sessions, with confidence `(confirmations + 1) / (confirmations + contradictions + 2)` of at least 0.8. Require explicit approval before activation. Quarantine conflicts and tune thresholds against a reviewed fixture set. Leave uncertain terms untranslated or fall back to the curated glossary.
+- Keep style patterns separate from terminology. Track casual laughter (`w`, `www`) and honorific use (`さん`) by language/register, without storing a name. Do not add laughter to serious calls or honorifics to mechanic names.
+- Provide a local editor for scope, correction, approval, blocking, deletion and full reset. A pinned user correction overrides a suggestion. A block prevents relearning. Editing or disabling memory cancels pending work and invalidates translation caches. No suggestion changes channel selection.
+
+### Local persistence and acceptance
+
+Use a versioned SQLite file in the plugin config directory for transactional edits, uniqueness constraints, migrations and deletion. Store only short sanitized terms, human-reviewed meanings, language pair, broad scope, status, aggregate counts and coarse expiry. Keep party/session handles ephemeral. Do not save message bodies, timestamps of individual messages, speaker names, character hashes or linkshell IDs. Prune unconfirmed entries, bound the database, and support deleting the database including journal files. On corruption or a locked database, disable memory and keep basic translation available.
+
+Require tests proving no evidence from generated or cached output, echoes, uncertain provenance or repeated spam. Cover conflict demotion, hostile glossary strings, Japanese tone, corrections, cache invalidation, migration, deletion, locked databases and absence of identifiers on disk. Keep any later composer, PF listing capture and usage analytics out of this milestone.
