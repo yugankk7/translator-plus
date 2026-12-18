@@ -44,6 +44,26 @@ var upgraded = JsonConvert.DeserializeObject<Settings>(
 Check(upgraded is { Enabled: true, ProtectedKey: [1, 2, 3] } &&
     upgraded.Translation == new TranslationSettings(Model: "gpt-4.1", Scope: IncomingScope.General, IncomingCwls: 3),
     "migration preserves General mode, subscriptions, model and protected key");
+
+var picker = new OpenAiModelPicker(options.Translation.Model);
+Check(picker.Labels[picker.Index] == "GPT-4.1 mini", "default model is selected");
+picker.Index = Array.IndexOf(picker.Labels, "GPT-5.4 mini");
+Check(picker.Index >= 0 && picker.ModelId == "gpt-5.4-mini", "model label maps to the API ID");
+var reopened = new OpenAiModelPicker(picker.ModelId);
+Check(reopened.Index == picker.Index, "reopening restores the selected model");
+foreach (var id in new[] { "gpt-6-luna", "gpt-6-sol", "gpt-6-astra", "gpt-6.1-terra",
+    "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra" })
+{
+    var selectedModel = new OpenAiModelPicker(id);
+    Check(selectedModel.Index < picker.Labels.Length && selectedModel.ModelId == id &&
+        selectedModel.Labels[selectedModel.Index].StartsWith("GPT-6", StringComparison.Ordinal),
+        $"saved {id} resolves to a built-in dropdown choice");
+}
+var legacy = new OpenAiModelPicker("gpt-4.1-mini-2025-04-14");
+Check(legacy.ModelId == "gpt-4.1-mini-2025-04-14", "preserve unlisted saved model IDs");
+legacy.Index = Array.IndexOf(legacy.Labels, "GPT-4.1");
+Check(legacy.Index >= 0 && legacy.ModelId == "gpt-4.1", "replace an unlisted model with a listed one");
+
 Check(new ChatSelection(1, 1, -2).Resolve(out _) == ChatChannel.Say &&
     new ChatSelection(2, 2, -2).Resolve(out _) == ChatChannel.Party, "native Say and Party IDs");
 foreach (var invalid in new ChatSelection[] {

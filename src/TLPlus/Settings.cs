@@ -30,12 +30,54 @@ public sealed class Settings : IPluginConfiguration
     }
 }
 
+internal sealed class OpenAiModelPicker
+{
+    private static readonly (string Id, string Label)[] Models =
+    [
+        ("gpt-4.1-mini", "GPT-4.1 mini"),
+        ("gpt-4.1-nano", "GPT-4.1 nano"),
+        ("gpt-4.1", "GPT-4.1"),
+        ("gpt-4o-mini", "GPT-4o mini"),
+        ("gpt-4o", "GPT-4o"),
+        ("gpt-5.4-mini", "GPT-5.4 mini"),
+        ("gpt-5.4-nano", "GPT-5.4 nano"),
+        ("gpt-5.4", "GPT-5.4"),
+        ("gpt-6-luna", "GPT-6 Luna"),
+        ("gpt-6-sol", "GPT-6 Sol"),
+        ("gpt-6-astra", "GPT-6 Astra"),
+        ("gpt-6.1-terra", "GPT-6.1 Terra"),
+        ("gpt-6.1-sol", "GPT-6.1 Sol"),
+        ("gpt-6.2-sol", "GPT-6.2 Sol"),
+        ("gpt-6.2-astra", "GPT-6.2 Astra"),
+        ("gpt-6.3-astra", "GPT-6.3 Astra")
+    ];
+    private readonly (string Id, string Label)[] choices;
+    public readonly string[] Labels;
+    public int Index;
+    public string ModelId => choices[Index].Id;
+
+    public OpenAiModelPicker(string? model)
+    {
+        var savedModel = string.IsNullOrWhiteSpace(model) ? new TranslationSettings().Model : model.Trim();
+        Index = Array.FindIndex(Models, m => m.Id == savedModel);
+        choices = Models;
+        if (Index < 0)
+        {
+            // Keep an older, manually entered ID until the user chooses a replacement.
+            Index = Models.Length;
+            choices = [.. Models, (savedModel, "Keep saved model (unlisted)")];
+        }
+        Labels = choices.Select(m => m.Label).ToArray();
+    }
+}
+
 internal sealed class SettingsWindow(Action<Settings> save)
 {
     private byte incomingCwls;
     private bool open, enabled, party, say, forget, additionalContext, includeTells;
     private int source, scope;
-    private string model = "", read = "", write = "", key = "", error = "";
+    private OpenAiModelPicker model = new(null);
+    private string read = "", write = "", key = "", error = "";
     private byte[]? protectedKey;
 
     public void Open(Settings current)
@@ -50,7 +92,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
         party = options.Party;
         say = options.Say;
         incomingCwls = options.IncomingCwls;
-        model = options.Model;
+        model = new(options.Model);
         read = options.ReadLanguage;
         write = options.WriteLanguage;
         source = options.IncomingSource == "English" ? 1 : 0;
@@ -70,7 +112,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
             ImGui.InputText(protectedKey == null ? "API key" : "Replace saved key", ref key, 512,
                 ImGuiInputTextFlags.Password);
             if (protectedKey != null) ImGui.Checkbox("Remove saved key and disable TL+", ref forget);
-            ImGui.InputText("OpenAI model", ref model, 96);
+            ImGui.Combo("OpenAI model", ref model.Index, model.Labels, model.Labels.Length);
             ImGui.Separator();
             ImGui.TextUnformatted("Incoming only • Choose which channels to read.");
             ImGui.Combo("Read from", ref scope,
@@ -122,7 +164,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
             error = "Choose which channels to read.";
             return;
         }
-        if (!forget && (!ChatText.IsSafeLocal(model) || !ChatText.IsSafeLocal(read) ||
+        if (!forget && (!ChatText.IsSafeLocal(model.ModelId) || !ChatText.IsSafeLocal(read) ||
             !ChatText.IsSafeLocal(write) || (key.Length != 0 && !OpenAiTranslator.ValidKey(key.Trim()))))
         {
             error = "Check the model, languages and API key.";
@@ -141,7 +183,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
             {
                 Enabled = enabled && !forget,
                 ProtectedKey = secret,
-                Translation = new(read.Trim(), write.Trim(), model.Trim(),
+                Translation = new(read.Trim(), write.Trim(), model.ModelId,
                     source == 0 ? "Japanese" : "English", party, say, incomingCwls,
                     additionalContext, (IncomingScope)scope, includeTells)
             });
