@@ -1,10 +1,10 @@
 # TL+
 
-TL+ v0.2.2 is a Dalamud API 15 test build for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
+TL+ v0.2.3 is a Dalamud API 15 test build for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
 
 [Square Enix prohibits third-party tools](https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216). Using them risks account penalties. This project is unaffiliated with Square Enix. This AI-assisted prototype is for local development and has not been submitted to Dalamud's official repository.
 
-[Download the v0.2.2 test ZIP](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.2/latest.zip) · [Checksums](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.2/SHA256SUMS) · [Repository installation](#custom-repository-testing) · [In-game tests](#windows-owner-checklist)
+[Download the v0.2.3 test ZIP](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.3/latest.zip) · [Checksums](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.3/SHA256SUMS) · [Repository installation](#custom-repository-testing) · [In-game tests](#windows-owner-checklist)
 
 For a development install, extract the entire ZIP into its own folder, unblock the downloaded archive first if needed and register the extracted `TLPlus.dll` under Dalamud's Dev Plugin Locations. Disable and remove any other TL+ copy before loading it.
 
@@ -29,7 +29,7 @@ Both broader modes check the **message body** locally before queuing or calling 
 
 **Include private incoming tells** is off by default. Turn it on only if you want matching tell bodies sent to OpenAI. Outgoing tells, GM messages, Echo, debug messages and own chat echoes are excluded. The new channels do not supply rolling context and cannot be selected for outgoing messages.
 
-General mode is experimental. The game does not attach a tab identifier to chat events. TL+ checks for an increase in matching lines on the first panel over the next 1.5 seconds. This comparison is local. TL+ never uploads a panel snapshot. Scrolling back, hidden panels, formatting, repeated lines or a busy log can prevent a reliable match. Identical text can be ambiguous. If the panel is unavailable, General skips the event. Use **All player channels (Japanese)** if you want player chat independently of panel visibility. API costs can increase in busy areas or on a Japanese client.
+General mode is experimental. The game does not attach a tab identifier to chat events. TL+ checks for an increase in matching lines on the first panel over the next 1.5 seconds. TL+ removes visual line wraps for this local comparison while preserving boundaries between posts. A matching event supplies the original body, even when it spans several rows. TL+ never uploads a panel snapshot. Scrolling back, hidden panels, formatting, repeated lines or a busy log can prevent a reliable match. Identical text can be ambiguous. If the panel is unavailable, General skips the event. Use **All player channels (Japanese)** if you want player chat independently of panel visibility. API costs can increase in busy areas or on a Japanese client.
 
 ### Check before sending
 
@@ -49,7 +49,7 @@ English source mode uses ASCII letters without Japanese script and can match oth
 
 TL+ sends only glossary entries matching the current message. Short incoming Japanese lines without a term match or a recognized reference to earlier chat omit recent context. The glossary covers Japanese raid and Party Finder terms, including spreads, stacks, exact-count enumeration, tower soaks, mitigation, clock positions, loot rules and role assignments. The prompt asks the model to retain uncertainty, questions and tone, and to avoid guessing missing assignments. It distinguishes casual laughter (`w`, `www`) and player address (`さん`) from mechanics.
 
-For Japanese → English, a small set of whole phrases has a built-in translation. For example, `離席します` means “I'll be AFK.” and `もう1飯いけますか？` means “Can we keep going for 1 more food buff?” These matches need no translation request. Their original text remains eligible for later same-channel context. Questions about someone else, negations and longer messages still go through normal translation. These rules do not affect outgoing commands.
+For Japanese → English, a small set of whole phrases has a built-in translation. For example, `離席します` means “I'll be AFK.” and `もう1飯いけますか？` means “Can we keep going for 1 more food buff?” Standalone `ぽんこつ` and `ポンコツ` use “Klutz” in player chat, while `とんかつ` uses “Tonkatsu (breaded pork cutlet)”. In a longer phrase, the meaning of `ポンコツ` can depend on whether it describes a person or a broken-down object. These whole-phrase matches need no translation request. Their original text remains eligible for later same-channel context. Questions about someone else, negations and longer messages still go through normal translation. These rules do not affect outgoing commands.
 
 TL+ suppresses unusually long expansions of short messages. TL+ checks the sequence of Arabic numbers, percentages and common role labels (MT, ST, H1, H2 and D1–D4) before displaying or sending. It accepts full-width equivalents. A mismatch produces a local error and suppresses the translation. This conservative check can reject valid rephrasing. It cannot verify the strategy, negation or meaning. Always check the original.
 
@@ -79,7 +79,7 @@ The core suite can also run independently without Dalamud via `dotnet run --proj
 
 ### Verification checkpoint
 
-The owner verified v0.1.1 loading and outgoing English → Japanese in CWLS 2. Subsequent in-game tests confirmed incoming native translations in Party and CWLS 1. They also exposed an AFK mistranslation, invented tactics in casual chat and a rejected food-duration question. The v0.2.2 fixes, outgoing Party and the full routing and privacy checklist still need live verification.
+The owner verified v0.1.1 loading and outgoing English → Japanese in CWLS 2. Subsequent in-game tests confirmed incoming native translations in Party and CWLS 1. They also exposed an AFK mistranslation, invented tactics in casual chat and a rejected food-duration question. A simulated General panel reproduced the missing long lines with Windows line breaks. Both test messages reached the mock translator intact after the v0.2.3 fix. The fix, outgoing Party and the full routing and privacy checklist still need live verification.
 
 A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dalamud 15.0.4.3 passed with zero warnings and errors. Both suites passed, and the archive passed ZIP integrity checks. The core tests use mocked HTTP. The adapter tests load the plugin against real Dalamud assemblies with simulated services and a captured send delegate. They exercise command and main UI registration, channel and sender filtering, all eight CWLS mappings, solo CWLS submission, local display, cancellation and unload. No live API requests or game submissions were made. The DPAPI round-trip test runs only on Windows.
 
@@ -87,6 +87,7 @@ A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dal
 
 Before moving on to persistent learning, verify the following in Windows FFXIV with a compatible Dalamud build and a consenting test party.
 
+- [ ] Select General tab (Japanese) and narrow the chat window. Have another CWLS member post two different long Japanese lines, one with mixed English. Each should wrap onto several rows and produce exactly one local translation. Hide the channel from General and confirm new messages there are skipped.
 - [ ] With English selected for reading, compare `離席します` (AFK), `離席しますか？` (question) and `PTを抜けます` (leaving the party). Try `もう1飯いけますか？` after raid chat. Confirm it retains 1, asks about extending the session and has no number error.
 - [ ] In General mode, ask a friend to send `軽減お願いします` and `MT よろしく` in FC or LS chat. Confirm a single local translation for each. Hide that channel from General and send a different Japanese message. Check that it is skipped, then repeat with All player channels and confirm it translates.
 - [ ] Check English crafting spam, punctuation, a Japanese NPC line, wrapped text, switching tabs and tells with the private option off and on. Confirm the outgoing destination stays unchanged.
@@ -98,7 +99,7 @@ Before moving on to persistent learning, verify the following in Windows FFXIV w
 - [ ] Change party or settings while a request is in flight. Verify cancellation, no stale delivery and no context carried forward. Also test an invalid key, a missing party, logout and plugin unload.
 - [ ] In a consenting group, try `D1は2番の塔かも`, `次は頭割りじゃなくて散開です` and `リプお願いできますか？`. Check for D1, tower 2, uncertainty, spread instead of stack, and a request for Reprisal. Test `/tl H1 and H2 might need mitigation at 50%` and verify roles, percent and uncertainty.
 - [ ] Test Party and two CWLS slots with different assignments and short follow-ups. Confirm independent context with the additional option on and off. Repeat after changing party and after two minutes. Check that a translation never triggers another send.
-- [ ] Test a repository installation, v0.2.1 → v0.2.2 upgrade, reload and rollback. Confirm exactly one TL+ entry and one `/tl` handler.
+- [ ] Test a repository installation, v0.2.2 → v0.2.3 upgrade, reload and rollback. Confirm exactly one TL+ entry and one `/tl` handler.
 
 See [PROJECT_SPEC.md](PROJECT_SPEC.md) for the roadmap and the validation gate for persistent learning.
 
@@ -115,7 +116,7 @@ The separate testing feed contains experimental builds. Check the source and ins
 
 After a Release build, run `python scripts/test_package.py` and `python scripts/package.py --testing` with Python 3.10+. This stages `dist/latest.zip`, `dist/repo.json` and checksums. The generator validates the SDK package against its runtime dependencies, API and version. The test feed refers to versioned ZIPs on the separate `tlplus-testing` branch. Stage all three files under `vX.Y.Z/` and copy the new manifest to the branch root in one commit. Keep old packages for cached manifests. Never replace a ZIP for an existing version.
 
-To rehearse an upgrade on Windows, download the versioned manifests from the testing branch (`v0.2.1/repo.json`, then `v0.2.2/repo.json`). Serve a folder containing only the first manifest as `repo.json` with `python -m http.server 8765 --bind 127.0.0.1`. If your Dalamud build allows local HTTP, use `http://127.0.0.1:8765/repo.json` as the only TL+ feed. Install, replace the file with the newer manifest and refresh. The packages still download from GitHub. Remove the temporary feed and stop the server afterwards.
+To rehearse an upgrade on Windows, download the versioned manifests from the testing branch (`v0.2.2/repo.json`, then `v0.2.3/repo.json`). Serve a folder containing only the first manifest as `repo.json` with `python -m http.server 8765 --bind 127.0.0.1`. If your Dalamud build allows local HTTP, use `http://127.0.0.1:8765/repo.json` as the only TL+ feed. Install, replace the file with the newer manifest and refresh. The packages still download from GitHub. Remove the temporary feed and stop the server afterwards.
 
 ### Future stable releases
 

@@ -230,6 +230,9 @@ using (var engine = new TranslationEngine(phrases, phraseChat,
         ("もう２飯行ける？", "Can we keep going for 2 more food buffs?"),
         ("馬鹿野郎", "You idiot!"),
         ("ばかやろう！", "You idiot!"),
+        ("ぽんこつ", "Klutz"),
+        ("ポンコツ", "Klutz"),
+        ("とんかつ", "Tonkatsu (breaded pork cutlet)"),
         ("てめ、ふざけるな！", "Cut the crap, you bastard!")
     })
     {
@@ -258,6 +261,8 @@ using (var engine = new TranslationEngine(phrases, phraseChat,
     {
         ("離席しますか？", "Are you going AFK?", "AFK"),
         ("離席しません", "I'm not going AFK.", "AFK"),
+        ("ポンコツな車だ", "That car's a wreck.", "broken-down"),
+        ("とんかつ食べたい", "I want a pork cutlet.", "breaded"),
         ("軽減足りてないかも", "We might not have enough mitigation.", "mitigation"),
         ("次俺が無敵受けします", "I'll invuln the next hit.", "invuln"),
         ("散開ミスったｗｗ", "I messed up my spread lol", "spread"),

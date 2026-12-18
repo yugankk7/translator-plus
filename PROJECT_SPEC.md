@@ -36,9 +36,11 @@
 
 - v0.2.2 responds to in-game feedback confirming native incoming Party and CWLS 1 display. It narrows glossary and context usage, adds curated Japanese → English whole-phrase translations and rejects extreme expansions of short lines. Verify the AFK versus party departure distinction, raid food questions, casual chat after raid calls, and the unchanged number and role checks in game.
 
+- v0.2.3 fixes Windows soft wraps in General visibility checks and distinguishes Japanese slang from food names. Check consecutive long CWLS messages in a narrow panel, including mixed scripts and hidden-channel controls. The regression suite uses synthetic chat events and a native newline payload.
+
 ## Phase 3 design only — blocked on validation
 
-No collection, persistent storage or automatic learning is enabled in v0.2.2. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
+No collection, persistent storage or automatic learning is enabled in v0.2.3. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
 
 ### Eligibility and trust
 

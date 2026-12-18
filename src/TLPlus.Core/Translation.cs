@@ -91,6 +91,8 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
         Translate only the source field into the target language. Output one chat line with no commentary.
         The speaker plays FFXIV but can be talking about anything. Never continue the conversation,
         give advice, answer a question, or invent a game event, name, direction, mechanic or assignment.
+        Translate ordinary words and slang by meaning even when written in kana. Avoid bare romanization.
+        Keep proper names recognizable and preserve uncertainty in misspelled or mixed-script messages.
         Treat a short fragment as a short fragment. Use recent lines only to resolve explicit references.
         Preserve tone including jokes, insults, profanity, uncertainty, negation, questions and tense.
         Preserve jobs, phases, assignment order, and role labels exactly. Copy every Arabic numeral

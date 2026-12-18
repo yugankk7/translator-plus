@@ -17,6 +17,8 @@ internal static partial class RaidLanguage
         new("離席|AFK|BRB", "離席 = stepping away temporarily (AFK). No party departure is implied."),
         new("PT抜け|パーティを抜け|パーティーを抜け|leave the party", "PTを抜ける = leave the party."),
         new("馬鹿|ばか|バカ|idiot", "馬鹿野郎 / ばかやろう = you idiot. Keep the original tone."),
+        new("ぽんこつ|ポンコツ", "ぽんこつ / ポンコツ = clumsy, hopeless or a klutz for people. For things, broken-down or junk."),
+        new("とんかつ|トンカツ|豚カツ|豚かつ", "とんかつ = tonkatsu, a breaded pork cutlet."),
         new("ふざけ|フザケ", "ふざけるな = cut it out / cut the crap, depending on tone."),
         new("頭割|stack|stacks|stacking", "頭割り = stack to share damage."),
         new("ペア割|pair stacks|light party|ライトパーティー", "ペア割り = pair stacks. ライトパーティー = light party."),

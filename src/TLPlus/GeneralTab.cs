@@ -25,8 +25,10 @@ internal sealed class GeneralTab(Func<string?> read)
         return text.AsReadOnlySeStringSpan().ExtractText();
     }
 
-    // The panel separates messages with CR and may wrap them with LF, padding
-    // and private-use icons. Normalize only for local matching, never for the API.
+    // The panel separates messages with a bare CR. Lumina expands a soft wrap
+    // to Environment.NewLine (CRLF on Windows, LF on Linux). Remove the pair
+    // before filtering whitespace so its CR cannot split a message in two.
+    // This normalization is only for visibility checks. Keep the chat event intact.
     private static string Compact(string text) => string.Concat(text.Where(c =>
         c == '\r' || (!char.IsWhiteSpace(c) && c is not (>= '\ue000' and <= '\uf8ff'))));
 
@@ -34,7 +36,9 @@ internal sealed class GeneralTab(Func<string?> read)
     {
         try
         {
-            return read() is { } panel ? Compact(panel).Split('\r', StringSplitOptions.RemoveEmptyEntries) : null;
+            if (read() is not { } panel) return null;
+            string unwrapped = panel.Replace("\r\n", "", StringComparison.Ordinal);
+            return Compact(unwrapped).Split('\r', StringSplitOptions.RemoveEmptyEntries);
         }
         catch (Exception) { return null; } // No fallback to unfiltered chat.
     }

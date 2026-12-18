@@ -29,6 +29,8 @@ internal static partial class JapaneseChat
             "離席します" or "離席しますね" or "離席" => "I'll be AFK.",
             "ちょっと離席します" or "少し離席します" or "少し離席" => "I'll be AFK for a bit.",
             "馬鹿野郎" or "ばかやろう" or "バカヤロウ" or "バカ野郎" or "ばか野郎" => "You idiot!",
+            "ぽんこつ" or "ポンコツ" => "Klutz",
+            "とんかつ" or "トンカツ" or "豚カツ" or "豚かつ" => "Tonkatsu (breaded pork cutlet)",
             "ふざけるな" or "ふざけんな" => "Cut the crap!",
             "てめ、ふざけるな" or "てめぇ、ふざけるな" or "てめえ、ふざけるな" => "Cut the crap, you bastard!",
             _ => null

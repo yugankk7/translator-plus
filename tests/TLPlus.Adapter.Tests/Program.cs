@@ -8,6 +8,7 @@ using Dalamud.Game.Text.SeStringHandling.Payloads;
 using Dalamud.Interface;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using Lumina.Text.ReadOnly;
 using Newtonsoft.Json;
 using TLPlus;
 using TLPlus.Core;
@@ -295,6 +296,34 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     Check(broad.Last?.Text == "こんにちは" && broad.Last.Context.Count == 0, "private opt-in, no context");
     command!.Handler("/tl", "hello");
     Check(errors.Last().Contains("Invalid destination") && sent.Count == 2, "receive-only routes cannot send");
+}
+// The native panel uses bare CR between different messages. A soft wrap
+// comes from a newline payload, which Lumina expands to the host's line ending.
+string nativeWrap = new ReadOnlySeStringSpan(new SeString(NewLinePayload.Payload).Encode()).ExtractText();
+Check(nativeWrap == Environment.NewLine, "native wrap uses platform newline");
+var longModel = new Translator();
+panel = "[CWLS1]<Other Player> 以前の内容";
+options.Translation = new(Scope: IncomingScope.General);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, longModel, () => panel))
+{
+    // Two neighboring messages cannot prove the visibility of a hidden line.
+    Incoming(XivChatType.CrossLinkShell1, body: "見えない発言");
+    panel += "\r[CWLS1]<Other Player> 見えない\r発言";
+    const string mixed = "この長いタイトルには日本語だけでなく英語のsecondlifeとローマ字も含まれています。"
+        + "表示された文章が何行に折り返されても同じメッセージとして読めるか確認しています。正しく表示されていますか？";
+    const string japanese = "星空を見上げながら、次にどこへ向かおうかと考えていました。 ～山を越えて海沿いの小さな村まで行きたいのですが、"
+        + "この道をまっすぐ進んだら夕方までには着けるのでしょうか？～";
+    int prior = local.Count;
+    Incoming(XivChatType.CrossLinkShell1, body: mixed);
+    panel += "\r[CWLS1]<Other Player> " + string.Join("\r\n    ", mixed.Chunk(19).Select(chars => new string(chars)));
+    Incoming(XivChatType.CrossLinkShell1, body: japanese);
+    panel += "\r[CWLS1]<Other Player> " + string.Join(nativeWrap + "   ", japanese.Chunk(16).Select(chars => new string(chars)));
+    await Pump(() => local.Count == prior + 1);
+    Check(longModel.Last?.Text == mixed && longModel.Last.Context.Count == 0, "Windows wraps match, real message boundaries stay separate");
+    await Pump(() => local.Count == prior + 2);
+    Check(longModel.Last?.Text == japanese && longModel.Count == 2 && sent.Count == 2 &&
+        local.TakeLast(2).All(s => s.StartsWith("[TL+][CWLS 1] Other Player: ")),
+        "two back-to-back multi-wrap CWLS bodies translated intact and only locally");
 }
 Check(before == null && receive == null, "both chat hooks removed");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
