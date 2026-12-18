@@ -54,20 +54,20 @@ using (var engine = new TranslationEngine(model, port, new(), clock))
     Check(!engine.HasOutgoing, "unsafe input never queued");
     model.Result = "/echo injected";
     clock.Advance();
-    engine.Outgoing("hello");
+    engine.Outgoing("unsafe");
     await Pump(engine, () => !engine.HasOutgoing);
     Check(port.Sent.Count == 1, "unsafe result never sent");
 
     model.Result = "I cannot translate that.";
     clock.Advance();
-    engine.Outgoing("hello");
+    engine.Outgoing("wrong language");
     await Pump(engine, () => !engine.HasOutgoing);
     Check(port.Sent.Count == 1, "no English-only reply for a Japanese destination");
 
     model.Result = "こんにちは";
     port.ThrowOnSend = true;
     clock.Advance();
-    engine.Outgoing("hello");
+    engine.Outgoing("ambiguous");
     await Pump(engine, () => !engine.HasOutgoing);
     clock.Advance();
     engine.Tick();
@@ -134,6 +134,86 @@ using (var engine = new TranslationEngine(channels, new FakePort(), new(Destinat
         await Pump(engine, () => channels.Requests.Count == i);
     }
     Check(channels.Requests.All(r => r.Context.Count == 0), "CWLS does not use Party or other CWLS context");
+}
+
+var raid = new FakeModel { Result = "D1はたぶん2番の塔です" };
+var raidChat = new FakePort();
+var raidSettings = new TranslationSettings(Destination: Cwls2, Say: true, IncomingCwls: 3, AdditionalContext: true);
+using (var engine = new TranslationEngine(raid, raidChat, raidSettings, clock))
+{
+    async Task Send(string text)
+    {
+        clock.Advance();
+        engine.Outgoing(text);
+        await Pump(engine, () => !engine.HasOutgoing);
+    }
+
+    const string callout = "D1 probably takes tower 2";
+    await Send(callout);
+    await Send(callout);
+    Check(raid.Requests.Count == 1 && raidChat.Sent.Count == 2, "cache still needs an explicit send");
+    var terms = string.Join(" ", raid.Requests.Single().Glossary);
+    foreach (var term in new[] { "頭割り", "軽減", "散開", "時計", "塔", "enumeration", "D1", "クリ目", "www", "さん" })
+        Check(terms.Contains(term), $"glossary includes {term}");
+    clock.Advance(60);
+    await Send(callout);
+    Check(raid.Requests.Count == 2, "cache TTL");
+    engine.Incoming(Party, "A", "頭割り");
+    engine.Incoming(Say, "B", "時計");
+    engine.Incoming(Cwls1, "C", "軽減");
+    engine.Incoming(Cwls2, "D", "塔");
+    engine.Incoming(Cwls2, "E", "散開");
+    await Send(callout);
+    Check(raid.Requests.Count == 3 && raid.Requests.Last().Context.SequenceEqual(["塔", "散開"]),
+        "changed context misses cache, no cross-channel lines or model output");
+    raid.Result = "Mechanic";
+    for (var i = 1; i <= 5; i++)
+    {
+        clock.Advance();
+        await Pump(engine, () => raidChat.Local.Count == i);
+    }
+    Check(raid.Requests.Last().Context.SequenceEqual(["塔"]), "incoming context snapshot excludes current line");
+    raid.Result = "D1はたぶん2番の塔です";
+    clock.Advance(121);
+    await Send(callout);
+    Check(raid.Requests.Last().Context.Count == 0 && raid.Requests.Count == 9, "stale context expires");
+
+    foreach (string bad in new[] { "D2は2番の塔", "D1は3番の塔", "D1は塔", "D1は2番の塔、MTも" })
+    {
+        raid.Result = bad;
+        await Send("D1 tower 2");
+        Check(raidChat.Errors.Last().Contains("Numbers or roles changed"), "reject changed callout");
+    }
+    Check(raidChat.Sent.Count == 5 && raid.Requests.Count == 13, "do not cache rejected output");
+    raid.Result = "Ｄ１は２番の塔";
+    await Send("D1 tower 2");
+    Check(raidChat.Sent.Count == 6, "full-width assignment tokens");
+}
+using (var engine = new TranslationEngine(raid, raidChat, raidSettings, clock))
+{
+    engine.Outgoing("D1 tower 2");
+    await Pump(engine, () => !engine.HasOutgoing);
+    Check(raid.Requests.Count == 15 && raid.Requests.Last().Context.Count == 0, "new session has no cache or context");
+}
+var repeated = new FakeModel();
+var display = new FakePort();
+using (var engine = new TranslationEngine(repeated, display, new(Say: true, IncomingCwls: 1), clock))
+{
+    foreach (var (channel, speaker) in new[] { (Say, "A"), (Say, "B"), (Cwls1, "C") })
+    {
+        clock.Advance();
+        int previous = display.Local.Count;
+        engine.Incoming(channel, speaker, "軽減");
+        await Pump(engine, () => display.Local.Count > previous);
+        Check(display.Local.Last() == (channel, speaker, "Mitigation"), "cache never reuses speaker metadata");
+    }
+    Check(repeated.Requests.Count == 2, "reuse identical input within one channel only");
+    repeated.Result = "H2 takes tower 1";
+    engine.Incoming(Say, "B", "H1は1番の塔");
+    clock.Advance();
+    await Pump(engine, () => display.Errors.Count == 1);
+    Check(display.Local.Count == 3 && display.Errors.Single().Contains("Numbers or roles changed"),
+        "hide altered incoming assignments without touching the original");
 }
 
 var handler = new FakeHttpHandler();

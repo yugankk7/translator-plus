@@ -1,8 +1,12 @@
 # TL+
 
-TL+ is a Phase 1 Dalamud API 15 development plugin for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
+TL+ v0.2.0 is a Dalamud API 15 test build for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
 
 [Square Enix prohibits third-party tools](https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216). Using them risks account penalties. This project is unaffiliated with Square Enix. This AI-assisted prototype is for local development and has not been submitted to Dalamud's official repository.
+
+[Download the v0.2.0 test ZIP](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.0/latest.zip) · [Checksums](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.0/SHA256SUMS) · [Repository installation](#custom-repository-testing) · [In-game tests](#windows-owner-checklist)
+
+For a development install, extract the entire ZIP into its own folder, unblock the downloaded archive first if needed and register the extracted `TLPlus.dll` under Dalamud's Dev Plugin Locations. Disable and remove any other TL+ copy before loading it.
 
 ## Usage
 
@@ -25,9 +29,16 @@ TL+ addresses the numbered slot, and FFXIV resolves that slot when the translati
 
 The incoming Japanese filter looks for kana or kanji and can match Chinese. English mode uses ASCII letters without Japanese script and can match other languages. For the Japanese writing target, a reply without Japanese script is rejected, including a response consisting only of role abbreviations.
 
+## Raid translation
+
+The glossary covers Japanese raid and Party Finder terms, including spreads, stacks, exact-count enumeration, tower soaks, mitigation, clock positions, loot rules and role assignments. The prompt asks the model to retain uncertainty, questions and tone, and to avoid guessing missing assignments. It distinguishes casual laughter (`w`, `www`) and player address (`さん`) from mechanics.
+
+TL+ checks the sequence of Arabic numbers, percentages and common role labels (MT, ST, H1, H2 and D1–D4) before displaying or sending. It accepts full-width equivalents. A mismatch produces a local error and suppresses the translation. This conservative check can reject valid rephrasing. It cannot verify the strategy, negation or meaning. Always check the original.
+
 ## Safety and privacy
 
-- TL+ uses the [Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses) directly with `store=false`. API charges and [OpenAI data policies](https://developers.openai.com/api/docs/guides/your-data) apply. Requests include the message body, language settings and glossary. Party requests can include up to six previous eligible Party message bodies. Say and CWLS requests include no recent chat context. Sender fields, character IDs, party IDs and generated translations are excluded. Names or other personal details typed into a message remain part of its text.
+- TL+ uses the [Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses) directly with `store=false`. API charges and [OpenAI data policies](https://developers.openai.com/api/docs/guides/your-data) apply. Requests include the message body, language settings and glossary. Party requests can include up to six previous eligible incoming Party lines from the last two minutes. The additional context checkbox is off by default. Enabling it applies the same limit separately to Say and each selected CWLS slot. Only incoming lines from the exact destination can supply context for an outgoing request. Sender fields, character IDs, party IDs and generated translations are excluded. Names or other personal details typed into a message remain part of its text.
+- A session-only cache reuses validated translations for 60 seconds, up to 64 entries. A hit needs the same channel, direction, language pair, input and recent context. The model and glossary are fixed for that session. Cached text still passes the same checks. Only a fresh explicit command can send it. Context, duplicate records and cache entries expire in memory and are cleared on session reset. No learning database or local transcript is created.
 - The local plugin configuration contains a Windows DPAPI-encrypted key scoped to the current user. Other software running as that user may be able to decrypt it. TL+ does not log keys, chat bodies or API responses. The game and other plugins may keep chat logs.
 - Party operation requires a nonzero party ID and a complete, distinct roster including the local character. Party and CrossParty messages with unverifiable party state are skipped. Character, world, zone, instance, party ID, roster or settings changes cancel pending work and clear context. Party identity is checked again immediately before submission.
 - The framework polls one background translation at a time. Per session there are eight queued incoming slots, one priority command slot, a one-second minimum request interval, a five-second duplicate filter and a 30-second job lifetime. The HTTP timeout is 15 seconds. Excess incoming lines are skipped. A second pending command gives a local error.
@@ -50,7 +61,9 @@ The core suite can also run independently without Dalamud via `dotnet run --proj
 
 ### Verification checkpoint
 
-A clean Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dalamud 15.0.4.3 passed with zero warnings and errors. Both suites passed, and the archive passed ZIP integrity checks. The core tests use mocked HTTP. The adapter tests load the plugin against real Dalamud assemblies with simulated services and a captured send delegate. They exercise command and main UI registration, channel and sender filtering, all eight CWLS mappings, solo CWLS submission, local display, cancellation and unload. No live API requests or game submissions were made. The DPAPI round-trip test runs only on Windows.
+The owner verified v0.1.1 loading and outgoing English → Japanese in CWLS 2. Incoming translations and Party still need live verification, as do the new builds.
+
+A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dalamud 15.0.4.3 passed with zero warnings and errors. Both suites passed, and the archive passed ZIP integrity checks. The core tests use mocked HTTP. The adapter tests load the plugin against real Dalamud assemblies with simulated services and a captured send delegate. They exercise command and main UI registration, channel and sender filtering, all eight CWLS mappings, solo CWLS submission, local display, cancellation and unload. No live API requests or game submissions were made. The DPAPI round-trip test runs only on Windows.
 
 ### Windows owner checklist
 
@@ -62,8 +75,11 @@ Before moving on to persistent learning, verify the following in Windows FFXIV w
 - [ ] With a different chat channel active, enter `/tl hello`. Confirm exactly one Japanese message reaches Party and no echo is translated. Verify the game accepts the command and the ECommons submission on this client build.
 - [ ] While solo, select a consenting test CWLS for both directions. Check that `/tl hello` reaches that slot once. Ask another member to send Japanese text and verify that only you see the appended translation. Confirm unselected slots stay untranslated.
 - [ ] Change party or settings while a request is in flight. Verify cancellation, no stale delivery and no context carried forward. Also test an invalid key, a missing party, logout and plugin unload.
+- [ ] In a consenting group, try `D1は2番の塔かも`, `次は頭割りじゃなくて散開です` and `リプお願いできますか？`. Check for D1, tower 2, uncertainty, spread instead of stack, and a request for Reprisal. Test `/tl H1 and H2 might need mitigation at 50%` and verify roles, percent and uncertainty.
+- [ ] Test Party and two CWLS slots with different assignments and short follow-ups. Confirm independent context with the additional option on and off. Repeat after changing party and after two minutes. Check that a translation never triggers another send.
+- [ ] Test a repository installation, v0.1.2 → v0.2.0 upgrade, reload and rollback. Confirm exactly one TL+ entry and one `/tl` handler.
 
-See [PROJECT_SPEC.md](PROJECT_SPEC.md) for the roadmap. The glossary and short-lived Party context are in place. Persistent adaptive memory, translation caching and an optional composer remain future work.
+See [PROJECT_SPEC.md](PROJECT_SPEC.md) for the roadmap and the validation gate for persistent learning.
 
 ## Custom repository testing
 

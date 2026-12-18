@@ -44,7 +44,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
     };
 
     private byte incomingCwls;
-    private bool open, enabled, party, say, forget;
+    private bool open, enabled, party, say, forget, additionalContext;
     private int source, destination;
     private string model = "", read = "", write = "", key = "", error = "";
     private byte[]? protectedKey;
@@ -55,6 +55,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
         var options = current.Translation;
         enabled = current.Enabled;
         protectedKey = current.ProtectedKey;
+        additionalContext = options.AdditionalContext;
         party = options.Party;
         say = options.Say;
         incomingCwls = options.IncomingCwls;
@@ -93,6 +94,8 @@ internal sealed class SettingsWindow(Action<Settings> save)
                 if (ImGui.Checkbox($"CWLS {i + 1}", ref selected))
                     incomingCwls ^= (byte)(1 << i);
             }
+            ImGui.Checkbox("Include recent text from the same Say or CWLS channel", ref additionalContext);
+            ImGui.TextUnformatted("Context sent to OpenAI: up to 6 incoming lines per channel, 2 minutes.");
             ImGui.Combo("Incoming source", ref source, ["Japanese", "English"], 2);
             ImGui.InputText("Read in", ref read, 48);
             ImGui.Separator();
@@ -136,7 +139,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
                 Enabled = enabled && !forget,
                 ProtectedKey = secret,
                 Translation = new(read.Trim(), write.Trim(), model.Trim(),
-                    source == 0 ? "Japanese" : "English", party, say, (ChatChannel)destination, incomingCwls)
+                    source == 0 ? "Japanese" : "English", party, say, (ChatChannel)destination, incomingCwls, additionalContext)
             });
             open = false;
         }
