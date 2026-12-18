@@ -16,7 +16,7 @@
 1. Minimal working core: project scaffold using version-compatible Dalamud SDK, pure translation abstraction, settings and API client, async inbound chat and /tl command, tests where possible.
 2. Context and glossary, cache, queue, configurable language and channels.
 3. Adaptive local memory with validated candidate extraction, repeated corroboration, user corrections, SQLite or justified lightweight storage.
-4. Later optional small window, PF listing translation, profiles and usage stats.
+4. Manual Party Finder description translation. Later optional small window, profiles and usage stats.
 
 ## Acceptance
 - Explicit /tl command results in one Japanese message to the selected Party, Say or CWLS channel (or clear safe failure).
@@ -41,6 +41,8 @@
 - v0.3.0 removes the saved destination. Use the API 15 client structures `AgentChatLog.CurrentChannel` and `RaptureShellModule.ChatType` on the framework thread. Require agreement and reject conflicting temporary state. Verify CWLS entries locally via `InfoProxyCrossWorldLinkshell`. Compare the selection through submission, including cached sends. Verify native IDs, Party membership, solo CWLS, temporary tells and cancellation in Windows before stable release.
 
 - v0.3.1 fixes the false temporary target warning observed with CWLS 2 on v0.3.0. The shell reports `TempChatType == -2` outside a temporary reply, consistent with [ExtraChat’s description of the reply sequence](https://github.com/beer-psi/ExtraChat/blob/3993141eeb863e9db1982887f1bc36c75bc927a0/client/ExtraChat/GameFunctions.cs). Require this idle state, no temporary command or tell details, and matching native channels. Test the local preview, delivery, cancellation and return from a temporary reply in game.
+
+- v1.1.0 adds a Translate action to Party Finder descriptions and uses each original log type for incoming chat colors. Verify the menu, local-only delivery, colors and tab filtering in Windows. Keep the recruiter field local and Party Finder text separate from chat context.
 
 ## Phase 3 design only — blocked on validation
 

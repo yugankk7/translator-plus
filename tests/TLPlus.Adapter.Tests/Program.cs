@@ -2,6 +2,9 @@ using System.Reflection;
 using Dalamud.Game.Chat;
 using Dalamud.Game.ClientState.Party;
 using Dalamud.Game.Command;
+using Dalamud.Game.Gui.ContextMenu;
+using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Component.GUI;
 using Dalamud.Game.Text;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Game.Text.SeStringHandling.Payloads;
@@ -108,6 +111,7 @@ if (OperatingSystem.IsWindows())
 }
 
 var local = new List<string>();
+var entries = new List<XivChatEntry>();
 var errors = new List<string>();
 var sent = new List<string>();
 int partyLength = 2;
@@ -168,6 +172,10 @@ var chat = Mock.Of<IChatGui>((method, args) =>
         case "add_ChatMessageUnhandled": receive += (IChatGui.OnChatMessageDelegate)args[0]!; break;
         case "remove_CheckMessageHandled": before -= (IChatGui.OnHandleableChatMessageDelegate)args[0]!; break;
         case "remove_ChatMessageUnhandled": receive -= (IChatGui.OnChatMessageDelegate)args[0]!; break;
+        case "Print" when args[0] is XivChatEntry entry:
+            entries.Add(entry);
+            local.Add($"{entry.Name.TextValue}: {entry.Message.TextValue}");
+            break;
         case "Print": local.Add((string)args[0]!); break;
         case "PrintError": errors.Add((string)args[0]!); break;
         default: throw new Exception(method);
@@ -201,14 +209,22 @@ async Task Pump(Func<bool> done)
     }
 }
 
+IContextMenu.OnMenuOpenedDelegate? opened = null;
+var menus = Mock.Of<IContextMenu>((method, args) =>
+{
+    if (method == "add_OnMenuOpened") opened += (IContextMenu.OnMenuOpenedDelegate)args[0]!;
+    if (method == "remove_OnMenuOpened") opened -= (IContextMenu.OnMenuOpenedDelegate)args[0]!;
+    return null;
+});
+
 using (new Plugin(plugin, commands, framework, chat, player, party, client, Mock.Of<IGameGui>((_, _) => null),
-    Mock.Of<ICondition>((_, _) => false)))
+    Mock.Of<ICondition>((_, _) => false), menus))
 {
     // Load the real entry point without ever invoking the native send path.
-    Check(command != null && openMain != null, "production plugin registers main UI");
+    Check(command != null && openMain != null && opened != null, "production plugin registers main UI");
     openMain!();
 }
-Check(removes == 1 && receive == null && before == null && tick == null && openMain == null, "production plugin unloads");
+Check(removes == 1 && receive == null && before == null && tick == null && openMain == null && opened == null, "production plugin unloads");
 removes = 0;
 var model = new Translator();
 ChatSelection? selectedChat = new(2, 2, -2);
@@ -226,7 +242,8 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     tick!(framework);
     Incoming(XivChatType.Party, relation: XivChatRelationKind.None);
     await Pump(() => local.Count == 1);
-    Check(local.Single() == "[TL+][Party] Other Player: Mitigation" && sent.Count == 0 &&
+    Check(entries.Single().Type == XivChatType.Party && entries.Single().Silent &&
+        local.Single() == "[TL+] Other Player: Mitigation" && sent.Count == 0 &&
         model.Count == 1 && model.Last?.Context.Count == 0, "local-only, player filters and deduplication");
 
     command!.Handler("/tl", "hello");
@@ -268,7 +285,8 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     Incoming(XivChatType.CrossLinkShell1, "My Name", XivChatRelationKind.None);
     Incoming(XivChatType.CrossLinkShell1, "Other Player", XivChatRelationKind.None);
     await Pump(() => local.Count == 2);
-    Check(local.Last() == "[TL+][CWLS 1] Other Player: Mitigation" && sent.Count == 2 &&
+    Check(entries.Last().Type == XivChatType.CrossLinkShell1 &&
+        local.Last() == "[TL+] Other Player: Mitigation" && sent.Count == 2 &&
         model.Count == 5, "CWLS reception is independent of destination, excludes own echoes and stays local");
 
     command.Handler("/tl", "cancel");
@@ -329,7 +347,7 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     int prior = local.Count;
     await Pump(() => local.Count > prior);
     Check(broad.Count == 1 && broad.Last?.Text == "MT よろしく" && broad.Last.SourceLanguage == "Japanese" &&
-        broad.Last.Context.Count == 0 && local.Last().Contains("[FC]"), "General confirms a wrapped mixed line");
+        broad.Last.Context.Count == 0 && entries.Last().Type == XivChatType.FreeCompany, "General confirms a wrapped mixed line");
     Incoming(XivChatType.SystemMessage, "", XivChatRelationKind.None, "完了しました");
     panel += "\r[12:04]完了しました";
     await Pump(() => broad.Count == 2 && local.Last().Contains("[Game]"));
@@ -346,7 +364,7 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
 {
     Incoming(XivChatType.SystemMessage);
     Incoming(XivChatType.TellIncoming, body: "こんにちは");
-    await Pump(() => broad.Count == 3 && local.Last().Contains("[Tell]"));
+    await Pump(() => broad.Count == 3 && entries.Last().Type == XivChatType.TellIncoming);
     Check(broad.Last?.Text == "こんにちは" && broad.Last.Context.Count == 0, "private opt-in, no context");
     command!.Handler("/tl", "hello");
     Check(errors.Last().Contains("Nothing was sent") && sent.Count == 3, "receive-only routes cannot send");
@@ -376,7 +394,8 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     Check(longModel.Last?.Text == mixed && longModel.Last.Context.Count == 0, "Windows wraps match, real message boundaries stay separate");
     await Pump(() => local.Count == prior + 2);
     Check(longModel.Last?.Text == japanese && longModel.Count == 2 && sent.Count == 3 &&
-        local.TakeLast(2).All(s => s.StartsWith("[TL+][CWLS 1] Other Player: ")),
+        entries.TakeLast(2).All(e => e.Type == XivChatType.CrossLinkShell1 &&
+            e.Name.TextValue == "[TL+] Other Player" && e.Message.TextValue == "Mitigation"),
         "two back-to-back multi-wrap CWLS bodies translated intact and only locally");
 }
 // Simulate a translator that completes successfully even after cancellation.
@@ -511,6 +530,80 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, part
     tick(framework);
     Check(errors.Last().Contains("cancelled") && partySends.Count == 1, "leaving PF cancels queued send");
     Blocked("a stale PF roster cannot authorize solo Party chat");
+}
+// Supply real API 15 UI structs only for the duration of the menu-open event.
+unsafe MenuItem? OpenMenu(string addonName, byte[] description)
+{
+    MenuItem? action = null;
+    fixed (byte* body = description, name = "Test Leader"u8)
+    {
+        AtkTextNode leader = default;
+        leader.NodeText.StringPtr = name;
+        leader.NodeText.BufUsed = "Test Leader"u8.Length + 1;
+        AddonLookingForGroupDetail addon = default;
+        addon.PartyLeaderTextNode = &leader;
+        addon.DescriptionString.StringPtr = body;
+        addon.DescriptionString.BufUsed = description.Length + 1;
+        nint address = (nint)(&addon);
+        opened!(Mock.Of<IMenuOpenedArgs>((method, args) =>
+        {
+            if (method == "get_AddonName") return addonName;
+            if (method == "get_AddonPtr") return address;
+            if (method == "AddMenuItem" && action == null) { action = (MenuItem)args[0]!; return null; }
+            throw new Exception(method);
+        }));
+    }
+    return action;
+}
+
+var listingModel = new Translator();
+options.Translation = new(Party: false, Scope: IncomingScope.General, ReadLanguage: "German");
+int priorLocal = local.Count;
+int priorEntries = entries.Count;
+var clicked = Mock.Of<IMenuItemClickedArgs>((method, _) => throw new Exception(method));
+MenuItem translate;
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, listingModel, contextMenu: menus))
+{
+    const string detail = "LookingForGroupDetail";
+    byte[] description = new SeString(new TextPayload("募集"), NewLinePayload.Payload, new TextPayload("軽減")).Encode();
+    Check(OpenMenu("LookingForGroup", description) == null && OpenMenu(detail, []) == null &&
+        PartyFinderListing.Read(0) == null, "menu requires a nonempty PF detail");
+    translate = OpenMenu(detail, description)!;
+    tick!(framework);
+    Check(translate.Name.TextValue == "Translate" && listingModel.Count == 0, "menu alone never translates");
+    options.Enabled = false;
+    translate.OnClicked!(clicked);
+    tick(framework);
+    Check(listingModel.Count == 0 && errors.Last().Contains("enable TL+"), "disabled plugin blocks PF requests");
+    options.Enabled = true;
+    Array.Clear(description);
+    translate.OnClicked(clicked);
+    await Pump(() => local.Count > priorLocal);
+    Check(listingModel.Count == 1 && listingModel.Last is { Direction: Direction.Incoming, Text: "募集 軽減",
+        SourceLanguage: "auto", TargetLanguage: "German", Context.Count: 0 } &&
+        local.Last() == "[TL+][PF] Test Leader: 募集 軽減 || Mitigation" &&
+        entries.Count == priorEntries && sent.Count == 4, "solo PF snapshot translated only to local chat");
+}
+translate.OnClicked!(clicked);
+Check(opened == null && listingModel.Count == 1, "menu removed and stale click ignored on unload");
+
+options.Translation = new(Scope: IncomingScope.AllPlayers);
+partyLength = 2;
+partyId = 99;
+var colors = new Translator();
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, colors))
+{
+    foreach (var kind in new[] { XivChatType.CrossParty, XivChatType.Say, XivChatType.Alliance }
+        .Concat(Enumerable.Range(1, 8).Select(i => Enum.Parse<XivChatType>($"CrossLinkShell{i}"))))
+    {
+        Incoming(kind, body: "離席します");
+        tick!(framework);
+        Check(entries.Last().Type == kind && entries.Last().Message.TextValue == "I'll be AFK." &&
+            entries.Last().Silent, $"native {kind} color for local phrase");
+        Incoming(kind, entries.Last().Name.TextValue, body: "日本語");
+    }
+    tick!(framework);
+    Check(entries.Count == priorEntries + 11 && colors.Count == 0 && sent.Count == 4, "no recursive translation or send");
 }
 Check(before == null && receive == null, "both chat hooks removed");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");

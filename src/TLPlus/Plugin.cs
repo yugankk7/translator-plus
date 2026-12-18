@@ -2,6 +2,8 @@ using RebornMaterial;
 using Dalamud.Interface.Windowing;
 using Dalamud.Game.Chat;
 using Dalamud.Game.Command;
+using Dalamud.Game.Gui.ContextMenu;
+using Dalamud.Game.Text;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using TLPlus.Core;
@@ -15,6 +17,8 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     private readonly ICommandManager commands;
     private readonly IFramework framework;
     private readonly IChatGui chat;
+    private readonly IContextMenu? contextMenu;
+    private bool disposed;
     private readonly IPlayerState player;
     private readonly Func<PartyRoster> readParty;
     private readonly IClientState client;
@@ -37,16 +41,17 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
 
     public Plugin(IDalamudPluginInterface plugin, ICommandManager commands, IFramework framework,
         IChatGui chat, IPlayerState player, IPartyList party, IClientState client, IGameGui gameGui,
-        ICondition conditions)
+        ICondition conditions, IContextMenu contextMenu)
         : this(plugin, commands, framework, chat, player, party, client, ECommons.Automation.Chat.SendMessage, null,
-            () => GeneralTab.Read(gameGui), ChatSelection.Read, () => PartyRoster.Read(party, conditions))
+            () => GeneralTab.Read(gameGui), ChatSelection.Read, () => PartyRoster.Read(party, conditions), contextMenu)
     {
     }
 
     internal Plugin(IDalamudPluginInterface plugin, ICommandManager commands, IFramework framework,
         IChatGui chat, IPlayerState player, IPartyList party, IClientState client,
         Action<string> send, ITranslator? translatorOverride, Func<string?>? readGeneral = null,
-        Func<ChatSelection?>? readSelection = null, Func<PartyRoster>? readParty = null)
+        Func<ChatSelection?>? readSelection = null, Func<PartyRoster>? readParty = null,
+        IContextMenu? contextMenu = null)
     {
         this.readSelection = readSelection ?? (() => null);
         general = new GeneralTab(readGeneral ?? (() => null));
@@ -73,6 +78,8 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         framework.Update += Update;
         chat.CheckMessageHandled += BeforeChat;
         chat.ChatMessageUnhandled += OnChat;
+        this.contextMenu = contextMenu;
+        if (contextMenu != null) contextMenu.OnMenuOpened += OnMenuOpened;
     }
 
     private void DrawSettings()
@@ -141,6 +148,31 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         return null;
     }
 
+    private void OnMenuOpened(IMenuOpenedArgs args)
+    {
+        if (args.AddonName != "LookingForGroupDetail" || !PlayerReady) return;
+        var listing = PartyFinderListing.Read(args.AddonPtr);
+        if (listing == null) return;
+        args.AddMenuItem(new MenuItem
+        {
+            UseDefaultPrefix = true,
+            Name = "Translate",
+            OnClicked = _ => TranslateListing(listing)
+        });
+    }
+
+    private void TranslateListing(PartyFinderListing listing)
+    {
+        if (disposed || !PlayerReady) return;
+        if (!settings.Enabled || settings.ProtectedKey == null)
+        {
+            Error("Configure an OpenAI key and enable TL+ with /tl first.");
+            return;
+        }
+        Prepare(ChatChannel.PartyFinder);
+        engine!.TranslateListing(listing.Recruiter, listing.Description);
+    }
+
     private void OnCommand(string command, string arguments)
     {
         if (string.IsNullOrWhiteSpace(arguments))
@@ -203,15 +235,32 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         if (speaker == null || speaker.Contains("[TL+]", StringComparison.Ordinal) ||
             speaker.Contains("[CT]", StringComparison.Ordinal) || Prepare(channel) != null) return;
         if (string.IsNullOrWhiteSpace(speaker)) speaker = channel.Label();
-        if (before) general.Before(channel, speaker, text);
-        else if (options.Scope == IncomingScope.General) general.After(channel, speaker, text);
-        else engine!.Incoming(channel, speaker, text);
+        if (before) general.Before(line.LogKind, channel, speaker, text);
+        else if (options.Scope == IncomingScope.General) general.After(line.LogKind, speaker, text);
+        else engine!.Incoming(channel, speaker, text, (ushort)line.LogKind);
     }
 
-    void IChatPort.ShowLocal(ChatChannel channel, string speaker, string translation)
+    void IChatPort.ShowLocal(LocalTranslation line)
     {
-        string prefix = speaker == channel.Label() ? "" : speaker + ": ";
-        chat.Print($"[TL+][{channel.Label()}] {prefix}{translation}");
+        string label = line.Channel.Label();
+        string sender = line.Speaker == label ? "" : line.Speaker + ": ";
+        if (line.LogKind is not ushort kind)
+        {
+            string original = line.Channel == ChatChannel.PartyFinder ? line.Original + " || " : "";
+            chat.Print($"[TL+][{label}] {sender}{original}{line.Translation}");
+            return;
+        }
+
+        // Print locally with the original log kind so FFXIV applies its channel color and tab filters.
+        // System messages may have no sender field in their native format.
+        bool system = line.Channel == ChatChannel.Game;
+        chat.Print(new XivChatEntry
+        {
+            Type = (XivChatType)kind,
+            Name = system ? "" : $"[TL+] {line.Speaker}",
+            Message = system ? $"[TL+][Game] {sender}{line.Translation}" : line.Translation,
+            Silent = true
+        });
     }
 
     void IChatPort.SendExplicit(ChatChannel destination, string translation)
@@ -233,6 +282,8 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
 
     public void Dispose()
     {
+        disposed = true;
+        if (contextMenu != null) contextMenu.OnMenuOpened -= OnMenuOpened;
         chat.CheckMessageHandled -= BeforeChat;
         chat.ChatMessageUnhandled -= OnChat;
         general.Clear();

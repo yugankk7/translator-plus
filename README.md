@@ -19,10 +19,16 @@ For a development install, extract the entire ZIP into its own folder, unblock t
 The Material settings window has four pages. **General** manages OpenAI access, **Incoming** selects messages to read, **Outgoing** sets the writing language, and **Appearance** previews accent colors. **Save** applies all pages. **Cancel** discards all edits.
 
 1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, turn on **Enable TL+**, and save. Never put a key in chat.
-2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. A later local line such as `[TL+][Party] Other Player: Mitigation` appears in native chat via Dalamud's general message channel. There is no translation overlay. Say and each cross-world linkshell (CWLS) slot are opt-in. To read across channels, change **Read from** as described below. TL+ ignores its own messages and suppressed events.
+2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. The local translation uses the original channel’s color and tab filters. Look for `[TL+]` next to the speaker’s name. Changing the Party color in FFXIV also changes how new Party translations appear. Say and each cross-world linkshell (CWLS) slot are opt-in. To read across channels, change **Read from** as described below. TL+ ignores its own messages and suppressed events.
 3. **Outgoing** follows the channel beside FFXIV’s chat input. Select Party, Say or CWLS 1–8 in the game, check it with `/tl --where`, then enter `/tl hello`. TL+ translates and sends automatically. Japanese is the default target. **Say is public to nearby players.** Upgrading removes the destination dropdown and ignores your old saved destination. Your key, model, languages and incoming subscriptions are unchanged.
 4. Choose a model from the **OpenAI model** dropdown and save. GPT-4.1 mini is the default. The list is built in, so availability depends on your OpenAI account. If you previously entered a model ID that isn't listed, **Keep saved model (unlisted)** preserves it until you save a different selection.
 5. Settings also let you change the incoming source, reading and writing languages, replace the key or remove it and disable TL+. A conflicting `/tl` registration stays with its owner. Use Dalamud's settings button in that case.
+
+### Translate a Party Finder listing
+
+Open a listing, right-click its description and choose **Translate**. A local `[TL+][PF]` line shows the recruiter, original description and translation in your **Read in** language. Only you see it. You can do this while solo, regardless of the incoming channel and source language settings.
+
+Opening the menu makes no network request. Clicking **Translate** sends the description to your configured OpenAI model unless the result is cached. The recruiter field stays local. No recent chat is included, and listings never enter the context for chat translations.
 
 ### Read Japanese across channels
 
@@ -50,7 +56,7 @@ Use `/tl --where` for a local preview without an API request or game submission.
 
 TL+ reads the native chat input and shell channel when you enter the command, checks them each framework update while waiting and checks again before sending. A detected change cancels the message, even if you switch back. Changing channels cannot recall a message already submitted or undo an API request already sent. If TL+ cannot verify the selection, it stops. Tells, temporary overrides and other unsupported targets have no fallback. Use the regular native channel selector when testing.
 
-Failures show a local hint (key, access, model, quota, timeout, connectivity or output validation). Incoming failures are limited to one notice per 30 seconds. For an uncertain game submission, check the destination before typing another command.
+Failures show a local hint (key, access, model, quota, timeout, connectivity or output validation). Automatic incoming failures are limited to one notice per 30 seconds. For an uncertain game submission, check the destination before typing another command.
 
 ### Testing a CWLS
 
@@ -74,7 +80,7 @@ TL+ suppresses unusually long expansions of short messages. TL+ checks the seque
 - A session-only cache reuses validated translations for 60 seconds, up to 64 entries. A hit needs the same channel, direction, language pair, input and recent context. The model and glossary are fixed for that session. Cached text still passes the same checks. Only a fresh explicit command can send it. Context, duplicate records and cache entries expire in memory and are cleared on session reset. No learning database or local transcript is created.
 - The local plugin configuration contains a Windows DPAPI-encrypted key scoped to the current user. Other software running as that user may be able to decrypt it. TL+ does not log keys, chat bodies or API responses. The game and other plugins may keep chat logs.
 - Party operation requires a complete roster of 2–8 distinct members including the local character. Regular parties also require a nonzero party ID. In a cross-world party or alliance, TL+ checks the local subgroup in the game’s cross-world roster because the regular list can be empty. Party and CrossParty messages with unverifiable party state are skipped. Character, world, zone, instance, party ID, subgroup, roster or settings changes cancel pending work and clear context. Party identity is checked again immediately before submission.
-- The framework polls one background translation at a time. Per session there are eight queued incoming slots, one priority command slot, a one-second minimum request interval, a five-second duplicate filter and a 30-second job lifetime. The HTTP timeout is 15 seconds. Excess incoming lines are skipped. A second pending command gives a local error.
+- The framework polls one background translation at a time. Per session there are eight queued incoming slots, one manual Party Finder slot, one priority command slot, a one-second minimum request interval, a five-second duplicate filter and a 30-second job lifetime. The HTTP timeout is 15 seconds. Excess incoming lines are skipped. A second pending command gives a local error.
 - Only the explicit command path can submit to the game. TL+ builds a fixed `/party`, `/say` or numbered `/cwlinkshell1` through `/cwlinkshell8` prefix and calls the checked [ECommons chat method](https://github.com/NightmareXIV/ECommons/blob/8669f3d44c113c54b0fa1e22f9338be6ad634c01/ECommons/Automation/Chat.cs). TL+ rejects leading commands, control and formatting characters, angle brackets and messages over 450 UTF-8 bytes. Submission is attempted once. If delivery is uncertain, check chat before issuing another command. Translations can be wrong.
 
 ## Build and test
@@ -102,6 +108,8 @@ A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dal
 
 Before moving on to persistent learning, verify the following in Windows FFXIV with a compatible Dalamud build and a consenting test party.
 
+- [ ] While solo, right-click a Party Finder description. Confirm Copy still works and Translate shows the original and translation once, even if you close the listing. Check that no chat message goes to another player.
+- [ ] Give Party and two CWLS slots different chat colors. Confirm each translation matches the original color, appears on the same tabs and plays no second notification. Change one color and check again.
 - [ ] Select General tab (Japanese) and narrow the chat window. Have another CWLS member post two different long Japanese lines, one with mixed English. Each should wrap onto several rows and produce exactly one local translation. Hide the channel from General and confirm new messages there are skipped.
 - [ ] With English selected for reading, compare `離席します` (AFK), `離席しますか？` (question) and `PTを抜けます` (leaving the party). Try `もう1飯いけますか？` after raid chat. Confirm it retains 1, asks about extending the session and has no number error.
 - [ ] In General mode, ask a friend to send `軽減お願いします` and `MT よろしく` in FC or LS chat. Confirm a single local translation for each. Hide that channel from General and send a different Japanese message. Check that it is skipped, then repeat with All player channels and confirm it translates.

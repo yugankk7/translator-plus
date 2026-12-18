@@ -203,9 +203,10 @@ using (var engine = new TranslationEngine(repeated, display, new(Say: true, Inco
     {
         clock.Advance();
         int previous = display.Local.Count;
-        engine.Incoming(channel, speaker, "軽減");
+        engine.Incoming(channel, speaker, "軽減", (ushort)(previous + 1));
         await Pump(engine, () => display.Local.Count > previous);
-        Check(display.Local.Last() == (channel, speaker, "Mitigation"), "cache never reuses speaker metadata");
+        Check(display.Local.Last() == (channel, speaker, "Mitigation") && display.LastLogKind == previous + 1,
+            "cache never reuses speaker or native log kind");
     }
     Check(repeated.Requests.Count == 2, "reuse identical input within one channel only");
     repeated.Result = "H2 takes tower 1";
@@ -214,6 +215,52 @@ using (var engine = new TranslationEngine(repeated, display, new(Say: true, Inco
     await Pump(engine, () => display.Errors.Count == 1);
     Check(display.Local.Count == 3 && display.Errors.Single().Contains("Numbers or roles changed"),
         "hide altered incoming assignments without touching the original");
+}
+
+var listings = new FakeModel { Result = "Practice for 1 food buff. Recruiting until 1." };
+var pfPort = new FakePort();
+const string description = "練習 1飯 1時まで募集";
+using (var engine = new TranslationEngine(listings, pfPort, new(AdditionalContext: true), clock))
+{
+    Check(!PartyFinder.CanSend() && Enum.GetValues<IncomingScope>().All(scope =>
+        !new TranslationSettings(Scope: scope).ListensTo(PartyFinder)), "PF only by explicit menu click");
+    Check(!engine.Incoming(PartyFinder, "A", description) && !engine.Outgoing(PartyFinder, "hello"),
+        "PF cannot enter via chat or become a destination");
+    engine.TranslateListing("A", "bad\0description");
+    engine.Tick();
+    Check(listings.Requests.IsEmpty && pfPort.Errors.Count == 2, "invalid PF body rejected");
+    engine.Incoming(Party, "B", "軽減");
+    engine.TranslateListing("A", description);
+    engine.TranslateListing("B", description);
+    Check(!engine.HasOutgoing && pfPort.Errors.Last().Contains("pending"), "PF double click cannot replace the job");
+    await Pump(engine, () => pfPort.Local.Count == 1);
+    var requestPF = listings.Requests.Single();
+    Check(requestPF.Text == description && requestPF.Context.Count == 0 && requestPF.Glossary.Any(t => t.Contains("飯")) &&
+        pfPort.Local.Single() == (PartyFinder, "A", listings.Result) && pfPort.LastLogKind == null,
+        "manual PF read uses glossary without party chat or native channel");
+    engine.TranslateListing("", description);
+    clock.Advance();
+    engine.Tick();
+    Check(pfPort.Local.Last() == (PartyFinder, "PF", listings.Result) && listings.Requests.Count == 1,
+        "repeat click uses cached text with current leader fallback");
+    listings.Result = "こんにちは";
+    engine.Outgoing(Party, "hello");
+    clock.Advance();
+    await Pump(engine, () => !engine.HasOutgoing);
+    Check(listings.Requests.Last().Context.SequenceEqual(["軽減"]) && pfPort.Sent.Single() == (Party, "こんにちは"),
+        "only explicit chat is sent and PF never enters its context");
+    engine.TranslateListing("C", "新しい募集");
+    clock.Advance(31);
+    engine.Tick();
+    Check(pfPort.Errors.Last().Contains("expired") && listings.Requests.Count == 2, "expired PF job is dropped");
+    listings.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    engine.TranslateListing("C", "募集");
+    await Pump(engine, () => listings.Requests.Count == 3);
+    engine.Dispose();
+    listings.Gate.SetResult("Recruiting");
+    engine.Tick();
+    Check(listings.Token.IsCancellationRequested && pfPort.Local.Count == 2 && pfPort.Sent.Count == 1,
+        "stale PF result ignored on unload");
 }
 
 // Short, context-independent phrases bypass the model only for incoming Japanese → English.
@@ -411,7 +458,12 @@ sealed class FakePort : IChatPort
     public List<(ChatChannel, string)> Sent = [];
     public List<string> Errors = [];
     public bool ThrowOnSend;
-    public void ShowLocal(ChatChannel channel, string speaker, string translation) => Local.Add((channel, speaker, translation));
+    public ushort? LastLogKind;
+    public void ShowLocal(LocalTranslation line)
+    {
+        LastLogKind = line.LogKind;
+        Local.Add((line.Channel, line.Speaker, line.Translation));
+    }
     public void ShowError(string message) => Errors.Add(message);
     public void SendExplicit(ChatChannel destination, string translation)
     {

@@ -1,3 +1,4 @@
+using Dalamud.Game.Text;
 using Dalamud.Plugin.Services;
 using Dalamud.Utility;
 using FFXIVClientStructs.FFXIV.Client.UI;
@@ -9,7 +10,7 @@ namespace TLPlus;
 // Neither panel text nor native references are retained between observations.
 internal sealed class GeneralTab(Func<string?> read)
 {
-    private sealed record Candidate(ChatChannel Channel, string Speaker, string Text,
+    private sealed record Candidate(XivChatType Kind, ChatChannel Channel, string Speaker, string Text,
         string Match, int Before, long Created);
 
     private readonly List<Candidate> pending = [];
@@ -57,19 +58,19 @@ internal sealed class GeneralTab(Func<string?> read)
         return matches;
     }
 
-    public void Before(ChatChannel channel, string speaker, string text)
+    public void Before(XivChatType kind, ChatChannel channel, string speaker, string text)
     {
         beforePrint = null;
         if (pending.Count >= 12 || Lines() is not { } lines) return;
         string match = Compact(text);
-        beforePrint = new(channel, speaker, text, match, Count(lines, match), Environment.TickCount64);
+        beforePrint = new(kind, channel, speaker, text, match, Count(lines, match), Environment.TickCount64);
     }
 
-    public void After(ChatChannel channel, string speaker, string text)
+    public void After(XivChatType kind, string speaker, string text)
     {
         var candidate = beforePrint;
         beforePrint = null;
-        if (candidate == null || candidate.Channel != channel || candidate.Speaker != speaker ||
+        if (candidate == null || candidate.Kind != kind || candidate.Speaker != speaker ||
             candidate.Text != text) return;
         pending.Add(candidate);
     }
@@ -88,9 +89,9 @@ internal sealed class GeneralTab(Func<string?> read)
             if (Count(lines, item.Match) <= item.Before) { i++; continue; }
             // Identical bodies from different channels/speakers cannot be attributed safely.
             bool ambiguous = pending.Any(other => other.Match == item.Match &&
-                (other.Channel != item.Channel || other.Speaker != item.Speaker));
+                (other.Kind != item.Kind || other.Speaker != item.Speaker));
             pending.RemoveAll(other => other.Match == item.Match);
-            if (!ambiguous) engine.Incoming(item.Channel, item.Speaker, item.Text);
+            if (!ambiguous) engine.Incoming(item.Channel, item.Speaker, item.Text, (ushort)item.Kind);
             i = 0;
         }
     }

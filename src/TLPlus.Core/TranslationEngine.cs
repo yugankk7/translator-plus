@@ -7,7 +7,7 @@ public enum ChatChannel
     Party = 0, Say = 1, Cwls1, Cwls2, Cwls3, Cwls4, Cwls5, Cwls6, Cwls7, Cwls8,
     // Receive-only. Never add these to the outgoing command list.
     Shout, Yell, Alliance, FreeCompany, NoviceNetwork, PvpTeam,
-    Ls1, Ls2, Ls3, Ls4, Ls5, Ls6, Ls7, Ls8, Emote, Tell, Npc, Game
+    Ls1, Ls2, Ls3, Ls4, Ls5, Ls6, Ls7, Ls8, Emote, Tell, Npc, Game, PartyFinder
 }
 
 public static class ChatChannels
@@ -27,14 +27,19 @@ public static class ChatChannels
             ChatChannel.NoviceNetwork => "Novice Network",
             ChatChannel.PvpTeam => "PvP Team",
             ChatChannel.Npc => "NPC",
+            ChatChannel.PartyFinder => "PF",
             _ => channel.CwlsSlot() is int slot ? $"CWLS {slot}" : channel.ToString()
         };
 }
 
+// Keep the native log kind and speaker on the local job, outside the API request and cache.
+public readonly record struct LocalTranslation(ChatChannel Channel, string Speaker, string Original,
+    string Translation, ushort? LogKind);
+
 // All port calls occur on the framework thread, after the adapter checks the session.
 public interface IChatPort
 {
-    void ShowLocal(ChatChannel channel, string speaker, string translation);
+    void ShowLocal(LocalTranslation line);
     void SendExplicit(ChatChannel destination, string translation);
     void ShowError(string message);
 }
@@ -45,12 +50,14 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     TranslationSettings settings, TimeProvider clock) : IDisposable
 {
     private readonly SessionMemory memory = new(clock, settings);
-    private sealed record Job(ChatChannel Channel, string? Speaker, TranslationRequest Request, long Created);
+    private sealed record Job(ChatChannel Channel, string? Speaker, TranslationRequest Request, long Created,
+        ushort? LogKind = null);
     private readonly Queue<Job> incoming = new();
     private readonly Queue<(ChatChannel Channel, string Speaker, string Text, long Time)> recent = new();
     private readonly CancellationTokenSource stop = new();
     private CancellationTokenSource? outgoingStop;
     private Job? outgoing;
+    private Job? listing;
     private Job? active;
     private sealed record Outcome(string? Text, string? Error, bool Reused = false);
     private Task<Outcome>? work;
@@ -61,7 +68,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
 
     public bool HasOutgoing => outgoing != null || active?.Request.Direction == Direction.Outgoing;
 
-    public bool Incoming(ChatChannel channel, string speaker, string text)
+    public bool Incoming(ChatChannel channel, string speaker, string text, ushort? logKind = null)
     {
         if (disposed || incoming.Count >= 8 || !settings.ListensTo(channel) ||
             string.IsNullOrWhiteSpace(speaker) || speaker.Length > 100 || !ChatText.IsSafeLocal(speaker) ||
@@ -78,9 +85,26 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         var source = settings.EffectiveSource;
         var context = JapaneseChat.NeedsContext(source, text, terms) ? memory.Snapshot(channel, now) : [];
         incoming.Enqueue(new(channel, speaker, new(Direction.Incoming, text, settings.ReadLanguage,
-            context, terms, source), now));
+            context, terms, source), now, logKind));
         memory.RememberIncoming(channel, text, now);
         return true;
+    }
+
+    // A click is a one-off read, independent of chat subscriptions and conversation history.
+    public void TranslateListing(string recruiter, string description)
+    {
+        if (disposed) return;
+        if (listing != null || active?.Channel == ChatChannel.PartyFinder)
+            chat.ShowError("A Party Finder translation is already pending.");
+        else if (description.Length > 1000 || !ChatText.IsSafeLocal(description))
+            chat.ShowError("Cannot read this Party Finder description.");
+        else
+        {
+            if (recruiter.Length > 100 || !ChatText.IsSafeLocal(recruiter))
+                recruiter = ChatChannel.PartyFinder.Label();
+            listing = new(ChatChannel.PartyFinder, recruiter, new(Direction.Incoming, description,
+                settings.ReadLanguage, [], RaidLanguage.RelevantTerms(description)), clock.GetTimestamp());
+        }
     }
 
     // Only the /tl handler may enqueue an outgoing job. Reserve a priority slot
@@ -147,6 +171,11 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (lastStart is long last && clock.GetElapsedTime(last).TotalSeconds < 1) return;
         var next = outgoing;
         outgoing = null;
+        if (next == null)
+        {
+            next = listing;
+            listing = null;
+        }
         while (next == null && incoming.TryDequeue(out var item))
             if (!Expired(item)) next = item;
         if (next == null) return;
@@ -206,13 +235,15 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     {
         var incomingJob = job.Request.Direction == Direction.Incoming;
         var expired = Expired(job);
-        if (expired && incomingJob) return;
+        if (expired && incomingJob && job.Channel != ChatChannel.PartyFinder) return;
         var result = outcome.Text;
         var reason = expired ? "Translation expired." : outcome.Error ?? Validate(job, result);
         if (reason != null || result == null)
         {
             if (!incomingJob)
                 chat.ShowError($"/tl to {job.Channel.Label()}: {reason} Nothing was sent.");
+            else if (job.Channel == ChatChannel.PartyFinder)
+                chat.ShowError($"Party Finder: {reason}");
             else if (lastError == null || clock.GetElapsedTime(lastError.Value).TotalSeconds >= 30)
             {
                 lastError = clock.GetTimestamp();
@@ -224,7 +255,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (!outcome.Reused) memory.Store(job.Channel, job.Request, result);
         if (incomingJob)
         {
-            chat.ShowLocal(job.Channel, job.Speaker!, result);
+            chat.ShowLocal(new(job.Channel, job.Speaker!, job.Request.Text, result, job.LogKind));
             return;
         }
         try { chat.SendExplicit(job.Channel, result); }
@@ -241,7 +272,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         incoming.Clear();
         recent.Clear();
         memory.Clear();
-        active = outgoing = null;
+        active = outgoing = listing = null;
         work = null;
     }
 }

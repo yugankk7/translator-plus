@@ -30,6 +30,7 @@ public sealed record TranslationSettings(
         IncomingScope.Selected => Selected(channel),
         IncomingScope.General or IncomingScope.AllPlayers => channel switch
         {
+            ChatChannel.PartyFinder => false,
             ChatChannel.Tell => IncludeTells,
             ChatChannel.Npc or ChatChannel.Game => Scope == IncomingScope.General,
             _ => Enum.IsDefined(channel)

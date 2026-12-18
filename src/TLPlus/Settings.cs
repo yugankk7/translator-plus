@@ -150,7 +150,8 @@ internal sealed class SettingsWindow : M3ShellWindow
     {
         using (M3Card.Begin("read", "Incoming translation", FontAwesomeIcon.Language))
         {
-            M3Widgets.RowText("Read in", ref read, maxLength: 48);
+            M3Widgets.RowText("Read in", ref read, maxLength: 48,
+                supporting: "Right-click a Party Finder description and choose Translate to send it to OpenAI.");
             M3Widgets.RowCombo("Read from", ref scope,
                 ["Selected channels", "General tab (Japanese)", "All player channels (Japanese)"]);
             if (scope == (int)IncomingScope.Selected)
