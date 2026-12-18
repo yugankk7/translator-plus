@@ -5,7 +5,7 @@ namespace TLPlus.Core;
 public enum ChatChannel
 {
     Party = 0, Say = 1, Cwls1, Cwls2, Cwls3, Cwls4, Cwls5, Cwls6, Cwls7, Cwls8,
-    // Receive-only. Never add these to the command or destination picker.
+    // Receive-only. Never add these to the outgoing command list.
     Shout, Yell, Alliance, FreeCompany, NoviceNetwork, PvpTeam,
     Ls1, Ls2, Ls3, Ls4, Ls5, Ls6, Ls7, Ls8, Emote, Tell, Npc, Game
 }
@@ -49,6 +49,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     private readonly Queue<Job> incoming = new();
     private readonly Queue<(ChatChannel Channel, string Speaker, string Text, long Time)> recent = new();
     private readonly CancellationTokenSource stop = new();
+    private CancellationTokenSource? outgoingStop;
     private Job? outgoing;
     private Job? active;
     private sealed record Outcome(string? Text, string? Error, bool Reused = false);
@@ -84,19 +85,33 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
 
     // Only the /tl handler may enqueue an outgoing job. Reserve a priority slot
     // so a burst of incoming messages cannot displace or duplicate a command.
-    public void Outgoing(string text)
+    public bool Outgoing(ChatChannel destination, string text)
     {
-        if (disposed) return;
+        if (disposed) return false;
         if (HasOutgoing)
             chat.ShowError("Another /tl is pending. This command was skipped.");
-        else if (!ChatText.IsSafeOutgoing(text) || !settings.Destination.CanSend())
+        else if (!destination.CanSend())
+            chat.ShowError("Unsupported chat channel. Nothing was sent.");
+        else if (!ChatText.IsSafeOutgoing(text))
             chat.ShowError("Use /tl followed by a single plain message (450 UTF-8 bytes maximum).");
         else
         {
             var now = clock.GetTimestamp();
-            outgoing = new(settings.Destination, null, new(Direction.Outgoing, text, settings.WriteLanguage,
-                memory.Snapshot(settings.Destination, now), RaidLanguage.RelevantTerms(text)), now);
+            outgoing = new(destination, null, new(Direction.Outgoing, text, settings.WriteLanguage,
+                memory.Snapshot(destination, now), RaidLanguage.RelevantTerms(text)), now);
+            return true;
         }
+        return false;
+    }
+
+    public void CancelOutgoing()
+    {
+        outgoing = null;
+        if (active?.Request.Direction != Direction.Outgoing) return;
+        // Drain the worker as usual, even if the translator ignores cancellation.
+        // Detach its job first so a late result cannot be cached or delivered.
+        active = null;
+        outgoingStop?.Cancel();
     }
 
     private void TrimDuplicates(long now)
@@ -117,13 +132,15 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (work is { IsCompleted: false }) return;
         if (work != null)
         {
-            var job = active!;
+            var job = active;
             var result = work.GetAwaiter().GetResult();
             // Consume the result before any game call. A failed send may already
             // have reached the server and must never be retried.
             active = null;
             work = null;
-            Deliver(job, result);
+            outgoingStop?.Dispose();
+            outgoingStop = null;
+            if (job != null) Deliver(job, result);
             return;
         }
 
@@ -152,7 +169,9 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         }
         active = next;
         var request = next.Request;
-        var token = stop.Token;
+        if (request.Direction == Direction.Outgoing)
+            outgoingStop = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        var token = outgoingStop?.Token ?? stop.Token;
         work = Task.Run(async () =>
         {
             try
@@ -217,6 +236,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (disposed) return;
         disposed = true;
         stop.Cancel();
+        outgoingStop?.Dispose();
         stop.Dispose();
         incoming.Clear();
         recent.Clear();

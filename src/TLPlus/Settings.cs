@@ -32,20 +32,9 @@ public sealed class Settings : IPluginConfiguration
 
 internal sealed class SettingsWindow(Action<Settings> save)
 {
-    private static readonly string[] Destinations = Enum.GetValues<ChatChannel>().Where(c => c.CanSend())
-        .Select(channel => channel == ChatChannel.Say ? "Say (public)" : channel.Label()).ToArray();
-
-    internal static string Route(ChatChannel channel) => channel switch
-    {
-        ChatChannel.Party => "/tl → Party (requires a verified party).",
-        ChatChannel.Say => "/tl → Say (public to nearby players).",
-        _ when channel.CwlsSlot() is int slot => $"/tl → CWLS {slot} (check this character's slot).",
-        _ => "Choose a valid /tl destination."
-    };
-
     private byte incomingCwls;
     private bool open, enabled, party, say, forget, additionalContext, includeTells;
-    private int source, destination, scope;
+    private int source, scope;
     private string model = "", read = "", write = "", key = "", error = "";
     private byte[]? protectedKey;
 
@@ -65,7 +54,6 @@ internal sealed class SettingsWindow(Action<Settings> save)
         read = options.ReadLanguage;
         write = options.WriteLanguage;
         source = options.IncomingSource == "English" ? 1 : 0;
-        destination = options.Destination.CanSend() ? (int)options.Destination : -1;
         forget = false;
         key = error = "";
         open = true;
@@ -114,10 +102,10 @@ internal sealed class SettingsWindow(Action<Settings> save)
             ImGui.TextUnformatted("Context sent to OpenAI: up to 6 incoming lines per channel, 2 minutes.");
             ImGui.InputText("Read in", ref read, 48);
             ImGui.Separator();
-            ImGui.TextUnformatted("Outgoing only • /tl ignores active chat. Check with /tl --where.");
+            ImGui.TextUnformatted("Outgoing • /tl uses the channel selected in FFXIV.");
             ImGui.InputText("Write in", ref write, 48);
-            ImGui.Combo("/tl destination", ref destination, Destinations, Destinations.Length);
-            ImGui.TextUnformatted(Route((ChatChannel)destination));
+            ImGui.TextUnformatted("Party, Say (public) or CWLS 1–8. Check with /tl --where.");
+            ImGui.TextUnformatted("Changing channels cancels a pending message.");
             if (error.Length != 0) ImGui.TextUnformatted(error);
             if (ImGui.Button("Save")) Save();
             ImGui.SameLine();
@@ -129,9 +117,9 @@ internal sealed class SettingsWindow(Action<Settings> save)
 
     private void Save()
     {
-        if (!forget && (!((ChatChannel)destination).CanSend() || !Enum.IsDefined((IncomingScope)scope)))
+        if (!forget && !Enum.IsDefined((IncomingScope)scope))
         {
-            error = "Select a valid /tl destination.";
+            error = "Choose which channels to read.";
             return;
         }
         if (!forget && (!ChatText.IsSafeLocal(model) || !ChatText.IsSafeLocal(read) ||
@@ -154,7 +142,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
                 Enabled = enabled && !forget,
                 ProtectedKey = secret,
                 Translation = new(read.Trim(), write.Trim(), model.Trim(),
-                    source == 0 ? "Japanese" : "English", party, say, (ChatChannel)destination, incomingCwls,
+                    source == 0 ? "Japanese" : "English", party, say, incomingCwls,
                     additionalContext, (IncomingScope)scope, includeTells)
             });
             open = false;

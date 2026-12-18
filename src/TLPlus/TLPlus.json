@@ -2,7 +2,7 @@
   "Author": "yugankk7",
   "Name": "TL+",
   "Punchline": "Translate player chat and send a translation with /tl.",
-  "Description": "Shows translations in native chat. Configure a personal OpenAI key and chat channels in settings before use.",
+  "Description": "Shows translations in native chat. Set your OpenAI key in settings. /tl follows the selected Party, Say (public) or CWLS channel. Check with /tl --where.",
   "ApplicableVersion": "any",
   "DalamudApiLevel": 15,
   "RepoUrl": "https://github.com/yugankk7/translator-plus",

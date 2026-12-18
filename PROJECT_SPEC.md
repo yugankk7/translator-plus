@@ -3,7 +3,7 @@
 ## User-approved scope
 - Display name TL+, internal project/assembly TLPlus.
 - Dalamud C# plugin, local-first, OpenAI API key supplied by user, no separate hosted backend.
-- /tl hello translates English to configured language (Japanese by default) and sends the result to in-game chat following explicit user command. Use a safe, explicit configurable destination if active chat destination cannot be captured reliably; default Party, documented. Never execute model-produced slash commands or send on inbound events. Reject/validate output and do not retry ambiguous sends.
+- /tl hello translates English to configured language (Japanese by default) and sends the result to in-game chat following explicit user command. Read the selected FFXIV compose channel at command time. Cancel if it changes or cannot be verified. No configured destination or default fallback. Never execute model-produced slash commands or send on inbound events. Reject/validate output and do not retry ambiguous sends.
 - Incoming selected player chat is translated into the configured reading language (English by default) in the existing native chat window, not a separate overlay. Preserve original chat; async translated local chat line with original speaker/channel context, avoid recursive capture, don't claim actual line replacement if not possible. Keep sender identifiers out of API payloads; private tells excluded by default.
 - Separate small composer/translation overlay deferred; minimal settings UI or settings commands are fine.
 - Core architecture should support persistent adaptive memory: curated FFXIV glossary, rolling recent party context scoped to party/session, source-language patterns from actual players, not generated translations. Learn reusable terms and style (w, さん, raid-specific abbreviations), confidence/evidence, profiles and manual edits; save locally. Build in phases, not all at once.
@@ -19,7 +19,7 @@
 4. Later optional small window, PF listing translation, profiles and usage stats.
 
 ## Acceptance
-- Explicit /tl command results in one Japanese message to configured destination (or clear safe failure).
+- Explicit /tl command results in one Japanese message to the selected Party, Say or CWLS channel (or clear safe failure).
 - Incoming Japanese message remains visible and returns a local English translation in normal chat; no outbound traffic to game server from inbound handling.
 - No blocking network calls on framework thread; no recursion on own output; keys not logged.
 - Automated tests on translation client with mocked network, prompt and input validation, context, error handling as possible.
@@ -28,7 +28,7 @@
 ## Validation gates
 
 - v0.1.1 (`f901025` on main) is the recovery point. The owner loaded it in FFXIV and confirmed outgoing English → Japanese in CWLS 2. Outgoing Party still needs live testing.
-- v0.1.2 adds destination inspection and actionable errors. The API 15 `IChatGui` exposes chat events and printing. Neither an incoming log type nor a visible tab identifies the compose target. Keep fixed destinations until a supported source can identify the target at enqueue and revalidate it at send, including temporary overrides. Never fall back on a mismatch.
+- v0.1.2 adds destination inspection and actionable errors. The API 15 `IChatGui` exposes chat events and printing. Neither an incoming log type nor a visible tab identifies the compose target. This version used fixed destinations.
 - Distribution uses a separate test feed and draft-only release workflow. Require a Windows install, upgrade and rollback test before a stable release. Keep the plugin internal name and version ordering consistent.
 - v0.2.0 adds a Japanese raid/PF glossary, six-line rolling context, opt-in context for Say and individual CWLS channels, and a bounded session cache. Check role and number consistency on both paths. Validate meaning with bilingual players, including ambiguous, negative and uncertain callouts. See the [live checklist](README.md#windows-owner-checklist).
 
@@ -38,9 +38,11 @@
 
 - v0.2.3 fixes Windows soft wraps in General visibility checks and distinguishes Japanese slang from food names. Check consecutive long CWLS messages in a narrow panel, including mixed scripts and hidden-channel controls. The regression suite uses synthetic chat events and a native newline payload.
 
+- v0.3.0 removes the saved destination. Use the API 15 client structures `AgentChatLog.CurrentChannel` and `RaptureShellModule.ChatType` on the framework thread. Require agreement and reject conflicting temporary state. Verify CWLS entries locally via `InfoProxyCrossWorldLinkshell`. Compare the selection through submission, including cached sends. Verify native IDs, Party membership, solo CWLS, temporary tells and cancellation in Windows before stable release.
+
 ## Phase 3 design only — blocked on validation
 
-No collection, persistent storage or automatic learning is enabled in v0.2.3. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
+No collection, persistent storage or automatic learning is enabled in v0.3.0. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
 
 ### Eligibility and trust
 

@@ -18,7 +18,6 @@ public sealed record TranslationSettings(
     string IncomingSource = "Japanese",
     bool Party = true,
     bool Say = false,
-    ChatChannel Destination = ChatChannel.Party,
     byte IncomingCwls = 0,
     bool AdditionalContext = false,
     IncomingScope Scope = IncomingScope.Selected,

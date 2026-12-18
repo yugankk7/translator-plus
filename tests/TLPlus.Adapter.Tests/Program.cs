@@ -36,16 +36,31 @@ var options = new Settings { Enabled = true, ProtectedKey = [1, 2, 3] };
 Check(JsonConvert.DeserializeObject<Settings>(JsonConvert.SerializeObject(options))?.Translation ==
     new TranslationSettings(), "settings round-trip");
 var originalSettings = JsonConvert.DeserializeObject<Settings>(
-    """{"Translation":{"Party":true,"Say":false,"Destination":0,"ReadLanguage":"English","WriteLanguage":"Japanese","Model":"gpt-4.1-mini","IncomingSource":"Japanese"}}""");
-Check(originalSettings?.Translation == new TranslationSettings(), "upgrade keeps Party and CWLS defaults");
+    """{"Translation":{"Party":true,"Say":false,"Destination":9,"ReadLanguage":"English","WriteLanguage":"Japanese","Model":"gpt-4.1-mini","IncomingSource":"Japanese"}}""");
+Check(originalSettings?.Translation == new TranslationSettings(), "upgrade keeps incoming defaults and ignores the old CWLS 8 destination");
+Check(!JsonConvert.SerializeObject(originalSettings).Contains("Destination"), "no persisted route");
+var upgraded = JsonConvert.DeserializeObject<Settings>(
+    """{"Enabled":true,"ProtectedKey":"AQID","Translation":{"Destination":1,"Scope":1,"Model":"gpt-4.1","IncomingCwls":3}}""");
+Check(upgraded is { Enabled: true, ProtectedKey: [1, 2, 3] } &&
+    upgraded.Translation == new TranslationSettings(Model: "gpt-4.1", Scope: IncomingScope.General, IncomingCwls: 3),
+    "migration preserves General mode, subscriptions, model and protected key");
+Check(new ChatSelection(1, 1).Resolve(out _) == ChatChannel.Say &&
+    new ChatSelection(2, 2).Resolve(out _) == ChatChannel.Party, "native Say and Party IDs");
+foreach (var invalid in new ChatSelection[] {
+    default, new(17, 17), new(18, 18), new(3, 3), new(6, 6), new(19, 19), new(999, 999),
+    new(1, 2), new(1, 1, 2), new(1, 1, 0, true), new(2, 2, -1, true),
+    new(9, 9), new(9, 9, CwlsName: "Invitation"), new(9, 9, Membership: 1) })
+    Check(invalid.Resolve(out var error) == null && error != null, "ambiguous or unsupported channel blocked");
 for (int slot = 1; slot <= 8; slot++)
 {
     var channel = Enum.Parse<ChatChannel>($"Cwls{slot}");
+    Check(new ChatSelection(slot + 8, slot + 8, CwlsName: "Example", Membership: 1).Resolve(out _) == channel,
+        $"native CWLS {slot} selection");
     var kind = Enum.Parse<XivChatType>($"CrossLinkShell{slot}");
     Check(ChatAdapter.Channel(kind) == channel && ChatAdapter.Command(channel, "hello") == $"/cwlinkshell{slot} hello",
         $"incoming and outgoing slot {slot}");
     Check(!options.Translation.ListensTo(channel), "CWLS is opt-in");
-    var selected = new TranslationSettings(Party: false, Destination: channel, IncomingCwls: (byte)(1 << (slot - 1)));
+    var selected = new TranslationSettings(Party: false, IncomingCwls: (byte)(1 << (slot - 1)));
     Check(Enum.GetValues<ChatChannel>().Where(selected.ListensTo).Single() == channel, "independent subscriptions");
     Check(JsonConvert.DeserializeObject<TranslationSettings>(JsonConvert.SerializeObject(selected)) == selected,
         "CWLS settings round-trip");
@@ -173,7 +188,8 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, Mock
 Check(removes == 1 && receive == null && before == null && tick == null && openMain == null, "production plugin unloads");
 removes = 0;
 var model = new Translator();
-using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
+ChatSelection? selectedChat = new(2, 2);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model, readSelection: () => selectedChat))
 {
     Check(command != null && tick != null && receive != null, "registration");
     Incoming(XivChatType.TellIncoming, "Tell Sender");
@@ -212,13 +228,15 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
 }
 Check(receive == null && before == null && tick == null && removes == 1, "unsubscribe on unload");
 collision = true;
-using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model, readSelection: () => selectedChat))
     Check(errors.Last().Contains("already registered"), "command collision");
 Check(removes == 1, "leave other plugin command alone");
 collision = false;
 partyLength = 0;
-options.Translation = new(Destination: ChatChannel.Cwls8, IncomingCwls: 1);
-using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
+var cwls = new ChatSelection(16, 16, CwlsName: "Test", Foundation: 123, Membership: 1);
+selectedChat = cwls;
+options.Translation = new(IncomingCwls: 1);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model, readSelection: () => selectedChat))
 {
     command!.Handler("/tl", "hello");
     await Pump(() => sent.Count == 2);
@@ -231,23 +249,36 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
         model.Count == 5, "CWLS reception is independent of destination, excludes own echoes and stays local");
 
     command.Handler("/tl", "cancel");
-    options.Translation = new(Destination: ChatChannel.Cwls2);
-    await Pump(() => errors.Last().Contains("Destination changed"));
-    Check(sent.Count == 2, "no fallback or redirection if CWLS destination changes");
+    selectedChat = new(10, 10, CwlsName: "Other", Membership: 1);
+    command.Handler("/tl", "second");
+    Check(errors.Last().Contains("pending"), "second command cannot replace original target");
+    tick!(framework);
+    Check(errors.Last().Contains("cancelled") && sent.Count == 2 && model.Count == 5,
+        "queued channel switch cancels before API call");
+    selectedChat = cwls;
+    command.Handler("/tl", "original");
+    selectedChat = cwls with { Foundation = 456 };
+    tick(framework);
+    Check(errors.Last().Contains("cancelled") && sent.Count == 2 && model.Count == 5,
+        "different linkshell in same slot cancels");
+    selectedChat = new(1, 1);
+    command.Handler("/tl", "hello");
+    await Pump(() => sent.Count == 3);
+    Check(sent.Last() == "/say こんにちは" && model.Count == 6, "new command follows selection without saved settings");
 }
-options.Translation = new(Destination: ChatChannel.Say);
-using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
+options.Translation = new();
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model, readSelection: () => selectedChat))
 {
     int count = model.Count;
     command!.Handler("/tl", " --where ");
     Check(local.Last().Contains("Say (public"), "show explicit public destination");
     command.Handler("/tl", "--where typo");
     Check(errors.Last().Contains("Unknown option"), "options fail closed");
-    options.Translation = new(Destination: (ChatChannel)999);
+    selectedChat = null;
     command.Handler("/tl", "hello");
     tick!(framework);
-    Check(errors.Last().Contains("Invalid destination") && model.Count == count && sent.Count == 2,
-        "status, unknown options and invalid config never translate or send");
+    Check(errors.Last().Contains("Nothing was sent") && model.Count == count && sent.Count == 3,
+        "status, unknown options and unavailable selection never translate or send");
 }
 Check(ChatAdapter.Command(ChatChannel.Say, "hello") == "/say hello", "fixed public destination");
 string? panel = "[12:00]Other Player: 軽減";
@@ -284,18 +315,18 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     Incoming(XivChatType.NPCDialogue, "NPC", XivChatRelationKind.FriendlyNpc, "こんばんは");
     panel = "NPC: こんばんは";
     tick(framework);
-    Check(broad.Count == 2 && sent.Count == 2, "missing panel fails closed");
+    Check(broad.Count == 2 && sent.Count == 3, "missing panel fails closed");
 }
-options.Translation = new(Scope: IncomingScope.AllPlayers, IncludeTells: true, AdditionalContext: true,
-    Destination: ChatChannel.Tell);
-using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, broad))
+options.Translation = new(Scope: IncomingScope.AllPlayers, IncludeTells: true, AdditionalContext: true);
+selectedChat = new(0, 0);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, broad, readSelection: () => selectedChat))
 {
     Incoming(XivChatType.SystemMessage);
     Incoming(XivChatType.TellIncoming, body: "こんにちは");
     await Pump(() => broad.Count == 3 && local.Last().Contains("[Tell]"));
     Check(broad.Last?.Text == "こんにちは" && broad.Last.Context.Count == 0, "private opt-in, no context");
     command!.Handler("/tl", "hello");
-    Check(errors.Last().Contains("Invalid destination") && sent.Count == 2, "receive-only routes cannot send");
+    Check(errors.Last().Contains("Nothing was sent") && sent.Count == 3, "receive-only routes cannot send");
 }
 // The native panel uses bare CR between different messages. A soft wrap
 // comes from a newline payload, which Lumina expands to the host's line ending.
@@ -321,9 +352,51 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     await Pump(() => local.Count == prior + 1);
     Check(longModel.Last?.Text == mixed && longModel.Last.Context.Count == 0, "Windows wraps match, real message boundaries stay separate");
     await Pump(() => local.Count == prior + 2);
-    Check(longModel.Last?.Text == japanese && longModel.Count == 2 && sent.Count == 2 &&
+    Check(longModel.Last?.Text == japanese && longModel.Count == 2 && sent.Count == 3 &&
         local.TakeLast(2).All(s => s.StartsWith("[TL+][CWLS 1] Other Player: ")),
         "two back-to-back multi-wrap CWLS bodies translated intact and only locally");
+}
+// Simulate a translator that completes successfully even after cancellation.
+options.Translation = new(IncomingCwls: 0x80);
+var slow = new Translator { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+selectedChat = cwls;
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, slow,
+    readSelection: () => selectedChat))
+{
+    command!.Handler("/tl", "--where");
+    Check(local.Last().Contains("CWLS 8") && !local.Last().Contains("Test"), "preview only shows the slot");
+    command.Handler("/tl", "slow");
+    await Pump(() => slow.Count == 1);
+    selectedChat = new(1, 1);
+    tick!(framework);
+    Check(slow.Token.IsCancellationRequested && errors.Last().Contains("cancelled"), "active request cancelled");
+    selectedChat = cwls;
+    slow.Gate.SetResult("遅い");
+    slow.Gate = null;
+    Incoming(XivChatType.CrossLinkShell8, body: "軽減");
+    await Pump(() => local.Last().Contains("Mitigation"));
+    Check(sent.Count == 3 && slow.Count == 2, "switching back cannot revive a result and incoming still works");
+}
+var lastMoment = new Translator();
+bool changeAtSend = false;
+int selectionReads = 0;
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, lastMoment,
+    readSelection: () => changeAtSend && ++selectionReads > 1 ? new(1, 1) : cwls))
+{
+    command!.Handler("/tl", "test");
+    await Pump(() => sent.Count == 4);
+    command.Handler("/tl", "test");
+    changeAtSend = true;
+    // A cache hit goes straight from the frame check to the final submission check.
+    await Pump(() => { selectionReads = 0; return errors.Last().Contains("Destination changed"); });
+    Check(sent.Count == 4 && lastMoment.Count == 1, "final channel check also protects cached messages");
+}
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, lastMoment,
+    readSelection: () => throw new InvalidOperationException("private data")))
+{
+    command!.Handler("/tl", "unavailable");
+    Check(errors.Last().Contains("Cannot read") && !errors.Last().Contains("private data") &&
+        lastMoment.Count == 1 && sent.Count == 4, "read failure blocks outgoing");
 }
 Check(before == null && receive == null, "both chat hooks removed");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
@@ -332,10 +405,15 @@ sealed class Translator : ITranslator
 {
     public int Count;
     public TranslationRequest? Last;
+    public TaskCompletionSource<string>? Gate;
+    public CancellationToken Token;
     public Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct)
     {
         Last = request;
+        Token = ct;
+        var gate = Gate;
         Interlocked.Increment(ref Count);
+        if (gate != null) return gate.Task;
         return Task.FromResult(request.Direction == Direction.Incoming
             ? request.Text.StartsWith("MT ") ? "MT hello" : "Mitigation" : "こんにちは");
     }

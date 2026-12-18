@@ -1,10 +1,10 @@
 # TL+
 
-TL+ v0.2.3 is a Dalamud API 15 test build for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
+TL+ v0.3.0 is a Dalamud API 15 test build for FFXIV. It translates player chat through the OpenAI Responses API. **Windows in-game verification is still required.**
 
 [Square Enix prohibits third-party tools](https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216). Using them risks account penalties. This project is unaffiliated with Square Enix. This AI-assisted prototype is for local development and has not been submitted to Dalamud's official repository.
 
-[Download the v0.2.3 test ZIP](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.3/latest.zip) · [Checksums](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.3/SHA256SUMS) · [Repository installation](#custom-repository-testing) · [In-game tests](#windows-owner-checklist)
+[Download the v0.3.0 test ZIP](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.3.0/latest.zip) · [Checksums](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.3.0/SHA256SUMS) · [Repository installation](#custom-repository-testing) · [In-game tests](#windows-owner-checklist)
 
 For a development install, extract the entire ZIP into its own folder, unblock the downloaded archive first if needed and register the extracted `TLPlus.dll` under Dalamud's Dev Plugin Locations. Disable and remove any other TL+ copy before loading it.
 
@@ -12,7 +12,7 @@ For a development install, extract the entire ZIP into its own folder, unblock t
 
 1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, check **Enable TL+**, and save. Never put a key in chat.
 2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. A later local line such as `[TL+][Party] Other Player: Mitigation` appears in native chat via Dalamud's general message channel. There is no translation overlay. Say and each cross-world linkshell (CWLS) slot are opt-in. To read across channels, change **Read from** as described below. TL+ ignores its own messages and suppressed events.
-3. **Outgoing** sends automatically after an explicit command such as `/tl hello`. The model detects the source language. Japanese is the default target. **The destination is always the configured channel**, even if a different chat tab or tell is active. Party is the default. Selecting Say makes the message public to nearby players. CWLS 1–8 work without a party. Incoming settings are independent of this choice.
+3. **Outgoing** follows the channel beside FFXIV’s chat input. Select Party, Say or CWLS 1–8 in the game, check it with `/tl --where`, then enter `/tl hello`. TL+ translates and sends automatically. Japanese is the default target. **Say is public to nearby players.** Upgrading removes the destination dropdown and ignores your old saved destination. Your key, model, languages and incoming subscriptions are unchanged.
 4. Settings also let you change the model (default `gpt-4.1-mini`), incoming source, reading and writing languages, replace the key or remove it and disable TL+. A conflicting `/tl` registration stays with its owner. Use Dalamud's settings button in that case.
 
 ### Read Japanese across channels
@@ -33,15 +33,17 @@ General mode is experimental. The game does not attach a tab identifier to chat 
 
 ### Check before sending
 
-Use `/tl --where` for a local destination reminder without an API call or game submission. This checks the setting only. Open `/tl` to change it. Arguments starting with `--` are reserved. No active-channel mode is enabled. API 15 does not expose a reliable compose destination through its public chat service.
+Use `/tl --where` for a local preview without an API request or game submission. The General, Battle and other log tabs control what you see. The selector beside the text input controls where you send. A preview does not lock the channel for a later command. Arguments starting with `--` are reserved.
+
+TL+ reads the native chat input and shell channel when you enter the command, checks them each framework update while waiting and checks again before sending. A detected change cancels the message, even if you switch back. Changing channels cannot recall a message already submitted or undo an API request already sent. If TL+ cannot verify the selection, it stops. Tells, temporary overrides and other unsupported targets have no fallback. Use the regular native channel selector when testing.
 
 Failures show a local hint (key, access, model, quota, timeout, connectivity or output validation). Incoming failures are limited to one notice per 30 seconds. For an uncertain game submission, check the destination before typing another command.
 
 ### Testing a CWLS
 
-Check which numbered slot holds the intended linkshell on your current character. Open `/tl`, set **/tl destination** to that slot (for example **CWLS 2**), and save. In Selected channels mode, to translate incoming messages too, check that slot under **Cross-world linkshells**. The checkboxes alone do not change where `/tl` sends.
+Select the intended linkshell in the FFXIV chat selector. For example, choose **CWLS 2** and confirm `/tl --where` reports **CWLS 2**. You can do this while solo. In Selected channels mode, check that slot under **Cross-world linkshells** if you also want incoming translations.
 
-TL+ addresses the numbered slot, and FFXIV resolves that slot when the translation is submitted. TL+ cannot verify the linkshell name or membership. Recheck the slot when switching characters or reordering linkshells. Avoid reordering during a pending send. There is no fallback to Party, Say or the active tab.
+TL+ checks the slot’s name and membership locally and compares the name, founding time and membership status while the command is pending. FFXIV resolves the numbered slot at submission. Avoid reordering linkshells during a send. Recheck your slot after changing characters.
 
 English source mode uses ASCII letters without Japanese script and can match other languages. For the Japanese writing target, a reply without Japanese script is rejected, including a response consisting only of role abbreviations.
 
@@ -81,7 +83,7 @@ The core suite can also run independently without Dalamud via `dotnet run --proj
 
 The owner verified v0.1.1 loading and outgoing English → Japanese in CWLS 2. Subsequent in-game tests confirmed incoming native translations in Party and CWLS 1. They also exposed an AFK mistranslation, invented tactics in casual chat and a rejected food-duration question. A simulated General panel reproduced the missing long lines with Windows line breaks. Both test messages reached the mock translator intact after the v0.2.3 fix. The fix, outgoing Party and the full routing and privacy checklist still need live verification.
 
-A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dalamud 15.0.4.3 passed with zero warnings and errors. Both suites passed, and the archive passed ZIP integrity checks. The core tests use mocked HTTP. The adapter tests load the plugin against real Dalamud assemblies with simulated services and a captured send delegate. They exercise command and main UI registration, channel and sender filtering, all eight CWLS mappings, solo CWLS submission, local display, cancellation and unload. No live API requests or game submissions were made. The DPAPI round-trip test runs only on Windows.
+A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dalamud 15.0.4.3 passed with zero warnings and errors. Both suites and the ZIP integrity checks passed. Tests use mocked HTTP, simulated game services and a captured send delegate. They cover upgrades, all eight CWLS mappings, unknown and conflicting selections, switches during a pending request, slot changes, late results and cached sends. The actual native fields and game submission still require in-game verification. The DPAPI round-trip test runs only on Windows.
 
 ### Windows owner checklist
 
@@ -93,13 +95,14 @@ Before moving on to persistent learning, verify the following in Windows FFXIV w
 - [ ] Check English crafting spam, punctuation, a Japanese NPC line, wrapped text, switching tabs and tells with the private option off and on. Confirm the outgoing destination stays unchanged.
 - [ ] Run both test suites on Windows. Load the development DLL in Dalamud, open settings, save a key, reload, and verify that the encrypted key works. Verify removal and disabling.
 - [ ] Have another party member send Japanese text. Confirm the original remains, a single local translation appears with the correct name and channel, and the other player receives nothing from TL+. Check English, own echoes, duplicate messages and tells.
-- [ ] Run `/tl --where` before each send. Confirm the configured destination appears only locally. Verify a typo such as `/tl --wher` is rejected.
-- [ ] With a different chat channel active, enter `/tl hello`. Confirm exactly one Japanese message reaches Party and no echo is translated. Verify the game accepts the command and the ECommons submission on this client build.
+- [ ] Upgrade with a saved CWLS destination. Check that the dropdown is gone and your other settings remain. Use `/tl --where` in Party, Say and two CWLS slots. Compare the local reply with the channel beside the chat input. Stop if they disagree. Confirm a tell, a temporary reply, an unsupported channel and `/tl --wher` cannot send.
+- [ ] Select Party with a consenting group and enter `/tl hello`. Confirm a single Japanese message reaches Party with no echo translation. Select CWLS in FFXIV and repeat without reopening settings.
+- [ ] Switch between two consenting channels while a fresh translation is pending. Expect a cancellation and no delivery to either channel. Switch back and verify no delayed send. Try a second command during translation and check that it cannot replace the first target.
 - [ ] While solo, select a consenting test CWLS for both directions. Check that `/tl hello` reaches that slot once. Ask another member to send Japanese text and verify that only you see the appended translation. Confirm unselected slots stay untranslated.
 - [ ] Change party or settings while a request is in flight. Verify cancellation, no stale delivery and no context carried forward. Also test an invalid key, a missing party, logout and plugin unload.
 - [ ] In a consenting group, try `D1は2番の塔かも`, `次は頭割りじゃなくて散開です` and `リプお願いできますか？`. Check for D1, tower 2, uncertainty, spread instead of stack, and a request for Reprisal. Test `/tl H1 and H2 might need mitigation at 50%` and verify roles, percent and uncertainty.
 - [ ] Test Party and two CWLS slots with different assignments and short follow-ups. Confirm independent context with the additional option on and off. Repeat after changing party and after two minutes. Check that a translation never triggers another send.
-- [ ] Test a repository installation, v0.2.2 → v0.2.3 upgrade, reload and rollback. Confirm exactly one TL+ entry and one `/tl` handler.
+- [ ] Test a repository installation, v0.2.3 → v0.3.0 upgrade, reload and rollback. Confirm exactly one TL+ entry and one `/tl` handler.
 
 See [PROJECT_SPEC.md](PROJECT_SPEC.md) for the roadmap and the validation gate for persistent learning.
 
@@ -109,14 +112,14 @@ The separate testing feed contains experimental builds. Check the source and ins
 
 1. Back up your local TLPlus configuration privately. Disable and unload the development copy, remove its DLL or folder from **Dalamud Settings → Experimental → Dev Plugin Locations**, and restart if it remains loaded. Keep the old files outside watched directories. Never run two copies.
 2. Under **Experimental → Custom Plugin Repositories**, add and enable `https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/repo.json`, then save. Refresh the plugin installer, search for **TL+**, confirm the source and version, and install.
-3. Open `/tl`, verify key status, channel subscriptions and destination, then check `/tl --where`. Re-enter the key in settings if needed. Test only with consenting players.
+3. Open `/tl`, verify key status and incoming subscriptions, then select your FFXIV chat channel and check `/tl --where`. Re-enter the key in settings if needed. Test only with consenting players.
 4. For an update test, install the earlier build while the feed advertises it or use the local rehearsal below. Refresh and update through the installer. Check the new version, saved settings and a single command registration. To roll back, disable and uninstall the repository copy, remove the testing feed, then restore the old dev path and config.
 
 ### Building and rehearsing a feed
 
 After a Release build, run `python scripts/test_package.py` and `python scripts/package.py --testing` with Python 3.10+. This stages `dist/latest.zip`, `dist/repo.json` and checksums. The generator validates the SDK package against its runtime dependencies, API and version. The test feed refers to versioned ZIPs on the separate `tlplus-testing` branch. Stage all three files under `vX.Y.Z/` and copy the new manifest to the branch root in one commit. Keep old packages for cached manifests. Never replace a ZIP for an existing version.
 
-To rehearse an upgrade on Windows, download the versioned manifests from the testing branch (`v0.2.2/repo.json`, then `v0.2.3/repo.json`). Serve a folder containing only the first manifest as `repo.json` with `python -m http.server 8765 --bind 127.0.0.1`. If your Dalamud build allows local HTTP, use `http://127.0.0.1:8765/repo.json` as the only TL+ feed. Install, replace the file with the newer manifest and refresh. The packages still download from GitHub. Remove the temporary feed and stop the server afterwards.
+To rehearse an upgrade on Windows, download the versioned manifests from the testing branch (`v0.2.3/repo.json`, then `v0.3.0/repo.json`). Serve a folder containing only the first manifest as `repo.json` with `python -m http.server 8765 --bind 127.0.0.1`. If your Dalamud build allows local HTTP, use `http://127.0.0.1:8765/repo.json` as the only TL+ feed. Install, replace the file with the newer manifest and refresh. The packages still download from GitHub. Remove the temporary feed and stop the server afterwards.
 
 ### Future stable releases
 

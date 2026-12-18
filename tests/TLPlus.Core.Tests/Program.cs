@@ -40,8 +40,8 @@ using (var engine = new TranslationEngine(model, port, new(), clock))
     Check(model.Requests.Single().TargetLanguage == "English", "read target");
 
     model.Result = "こんにちは！";
-    engine.Outgoing("hello");
-    engine.Outgoing("second");
+    engine.Outgoing(Party, "hello");
+    engine.Outgoing(Party, "second");
     engine.Tick();
     Check(model.Requests.Count == 1 && port.Errors.Count == 1, "rate limit and pending command guard");
     clock.Advance();
@@ -50,24 +50,24 @@ using (var engine = new TranslationEngine(model, port, new(), clock))
         model.Requests.Last().TargetLanguage == "Japanese" &&
         model.Requests.Last().Context.SequenceEqual(["軽減"]), "party target and source-only context");
 
-    engine.Outgoing("/echo unsafe");
+    engine.Outgoing(Party, "/echo unsafe");
     Check(!engine.HasOutgoing, "unsafe input never queued");
     model.Result = "/echo injected";
     clock.Advance();
-    engine.Outgoing("unsafe");
+    engine.Outgoing(Party, "unsafe");
     await Pump(engine, () => !engine.HasOutgoing);
     Check(port.Sent.Count == 1, "unsafe result never sent");
 
     model.Result = "I cannot translate that.";
     clock.Advance();
-    engine.Outgoing("wrong language");
+    engine.Outgoing(Party, "wrong language");
     await Pump(engine, () => !engine.HasOutgoing);
     Check(port.Sent.Count == 1, "no English-only reply for a Japanese destination");
 
     model.Result = "こんにちは";
     port.ThrowOnSend = true;
     clock.Advance();
-    engine.Outgoing("ambiguous");
+    engine.Outgoing(Party, "ambiguous");
     await Pump(engine, () => !engine.HasOutgoing);
     clock.Advance();
     engine.Tick();
@@ -76,10 +76,10 @@ using (var engine = new TranslationEngine(model, port, new(), clock))
 
     for (int i = 0; i < 8; i++) Check(engine.Incoming(Party, "A", $"練習{i}"), "queue space");
     Check(!engine.Incoming(Party, "B", "練習"), "bounded queue");
-    engine.Outgoing("priority");
+    engine.Outgoing(Party, "priority");
     await Pump(engine, () => !engine.HasOutgoing);
     Check(model.Requests.Last().Text == "priority" && model.Requests.Last().Context.Count == 6, "priority and bounded context");
-    engine.Outgoing("stale");
+    engine.Outgoing(Party, "stale");
     clock.Advance(31);
     engine.Tick();
     engine.Tick();
@@ -87,12 +87,12 @@ using (var engine = new TranslationEngine(model, port, new(), clock))
 }
 
 using (var engine = new TranslationEngine(model, port, new(ReadLanguage: "Japanese",
-    IncomingSource: "English", Say: true, Destination: Say), clock))
+    IncomingSource: "English", Say: true), clock))
 {
     Check(!engine.Incoming(Say, "B", "軽減") && engine.Incoming(Say, "B", "thanks"), "source selection");
     await Pump(engine, () => port.Local.Count == 2);
     Check(model.Requests.Last().Context.Count == 0 && port.Local.Last().Item1 == Say, "isolated Say");
-    engine.Outgoing("hello");
+    engine.Outgoing(Say, "hello");
     clock.Advance();
     await Pump(engine, () => !engine.HasOutgoing);
     Check(port.Sent.Last().Item1 == Say && model.Requests.Last().Context.Count == 0, "explicit destination");
@@ -101,7 +101,7 @@ using (var engine = new TranslationEngine(model, port, new(ReadLanguage: "Japane
 model.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
 using (var engine = new TranslationEngine(model, port, new(), clock))
 {
-    engine.Outgoing("slow");
+    engine.Outgoing(Party, "slow");
     await Pump(engine, () => model.Requests.Last().Text == "slow");
     clock.Advance(31);
     model.Gate.SetResult("遅い");
@@ -110,7 +110,7 @@ using (var engine = new TranslationEngine(model, port, new(), clock))
 }
 model.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
 var cancelled = new TranslationEngine(model, port, new(), clock);
-cancelled.Outgoing("cancel");
+cancelled.Outgoing(Party, "cancel");
 await Pump(cancelled, () => model.Requests.Last().Text == "cancel");
 Check(model.Requests.Last().Context.Count == 0, "new session clears party context");
 cancelled.Dispose();
@@ -120,12 +120,12 @@ cancelled.Tick();
 Check(port.Sent.Count == 4, "no send after unload");
 
 var channels = new FakeModel { Result = "こんにちは" };
-using (var engine = new TranslationEngine(channels, new FakePort(), new(Destination: Cwls3, IncomingCwls: 3), clock))
+using (var engine = new TranslationEngine(channels, new FakePort(), new(IncomingCwls: 3), clock))
 {
     Check(engine.Incoming(Party, "A", "軽減") && engine.Incoming(Cwls1, "A", "軽減") &&
         engine.Incoming(Cwls2, "A", "軽減") && !engine.Incoming(Cwls1, "A", "軽減"),
         "duplicate detection scoped to the channel");
-    engine.Outgoing("hello");
+    engine.Outgoing(Cwls3, "hello");
     await Pump(engine, () => !engine.HasOutgoing);
     Check(channels.Requests.Single().Context.Count == 0, "no party text in outgoing CWLS");
     for (int i = 2; i <= 4; i++)
@@ -138,13 +138,13 @@ using (var engine = new TranslationEngine(channels, new FakePort(), new(Destinat
 
 var raid = new FakeModel { Result = "D1はたぶん2番の塔です" };
 var raidChat = new FakePort();
-var raidSettings = new TranslationSettings(Destination: Cwls2, Say: true, IncomingCwls: 3, AdditionalContext: true);
+var raidSettings = new TranslationSettings(Say: true, IncomingCwls: 3, AdditionalContext: true);
 using (var engine = new TranslationEngine(raid, raidChat, raidSettings, clock))
 {
     async Task Send(string text)
     {
         clock.Advance();
-        engine.Outgoing(text);
+        engine.Outgoing(Cwls2, text);
         await Pump(engine, () => !engine.HasOutgoing);
     }
 
@@ -191,7 +191,7 @@ using (var engine = new TranslationEngine(raid, raidChat, raidSettings, clock))
 }
 using (var engine = new TranslationEngine(raid, raidChat, raidSettings, clock))
 {
-    engine.Outgoing("D1 tower 2");
+    engine.Outgoing(Cwls2, "D1 tower 2");
     await Pump(engine, () => !engine.HasOutgoing);
     Check(raid.Requests.Count == 15 && raid.Requests.Last().Context.Count == 0, "new session has no cache or context");
 }
@@ -330,7 +330,7 @@ foreach (var (status, hint) in new[] { (401, "key"), (403, "permissions"), (404,
     handler.Status = (HttpStatusCode)status;
     var errors = new FakePort();
     using var engine = new TranslationEngine(client, errors, new(), clock);
-    engine.Outgoing("hello");
+    engine.Outgoing(Party, "hello");
     await Pump(engine, () => !engine.HasOutgoing);
     var message = errors.Errors.Single();
     Check(message.Contains(hint) && message.Contains("Nothing was sent") &&
@@ -345,13 +345,13 @@ using (var engine = new TranslationEngine(client, failed, new(), clock))
     engine.Incoming(Party, "B", "軽減");
     await Pump(engine, () => failed.Errors.Count == 1);
     clock.Advance();
-    engine.Outgoing("hello");
+    engine.Outgoing(Party, "hello");
     await Pump(engine, () => !engine.HasOutgoing);
     clock.Advance();
     int calls = handler.Calls;
     await Pump(engine, () => handler.Calls > calls);
     clock.Advance();
-    engine.Outgoing("hello");
+    engine.Outgoing(Party, "hello");
     await Pump(engine, () => !engine.HasOutgoing);
     Check(failed.Errors.Count == 3 && failed.Errors[0].Contains("Incoming Party") &&
         failed.Sent.Count == 0, "throttle only incoming failures");
