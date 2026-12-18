@@ -1,0 +1,18 @@
+# TL+ experimental packages
+
+This branch is a testing feed for Dalamud API 15. No stable release has been published here.
+
+Use only one TL+ copy at a time. Disable the development DLL before adding this URL in Dalamud's Custom Plugin Repositories.
+
+```text
+https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/repo.json
+```
+
+| Test version | Download | Verification | Source |
+| --- | --- | --- | --- |
+| v0.2.0 | [Context and raid terminology](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.0/latest.zip) | [SHA-256](v0.2.0/SHA256SUMS) | [7e1efa2](https://github.com/yugankk7/translator-plus/tree/7e1efa26e162c8c2afe6c181e00dd3642e41b418) |
+| v0.1.2 | [Routing and errors](https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.1.2/latest.zip) | [SHA-256](v0.1.2/SHA256SUMS) | [74f3d9d](https://github.com/yugankk7/translator-plus/tree/74f3d9d6df467bf740dd065c309a6e01229f983d) |
+
+Packages are Release builds from Linux x64 targeting Windows. Each ZIP contains the plugin, manifest and runtime dependencies. See the [installation and update guide](https://github.com/yugankk7/translator-plus/blob/dev/v0.2.0-testing/README.md#custom-repository-testing) and [in-game checklist](https://github.com/yugankk7/translator-plus/blob/dev/v0.2.0-testing/README.md#windows-owner-checklist).
+
+Square Enix prohibits third-party tools. TL+ sends selected chat and context directly to OpenAI with your key. Charges and data policies apply. Verify the intended channel with `/tl --where` and check your character's CWLS slot before sending.
