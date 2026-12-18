@@ -64,3 +64,22 @@ Before moving on to persistent learning, verify the following in Windows FFXIV w
 - [ ] Change party or settings while a request is in flight. Verify cancellation, no stale delivery and no context carried forward. Also test an invalid key, a missing party, logout and plugin unload.
 
 See [PROJECT_SPEC.md](PROJECT_SPEC.md) for the roadmap. The glossary and short-lived Party context are in place. Persistent adaptive memory, translation caching and an optional composer remain future work.
+
+## Custom repository testing
+
+The separate testing feed contains experimental builds. Check the source and install only if you trust its maintainer. A custom repository can deliver executable updates.
+
+1. Back up your local TLPlus configuration privately. Disable and unload the development copy, remove its DLL or folder from **Dalamud Settings → Experimental → Dev Plugin Locations**, and restart if it remains loaded. Keep the old files outside watched directories. Never run two copies.
+2. Under **Experimental → Custom Plugin Repositories**, add and enable `https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/repo.json`, then save. Refresh the plugin installer, search for **TL+**, confirm the source and version, and install.
+3. Open `/tl`, verify key status, channel subscriptions and destination, then check `/tl --where`. Re-enter the key in settings if needed. Test only with consenting players.
+4. For an update test, install the earlier build while the feed advertises it or use the local rehearsal below. Refresh and update through the installer. Check the new version, saved settings and a single command registration. To roll back, disable and uninstall the repository copy, remove the testing feed, then restore the old dev path and config.
+
+### Building and rehearsing a feed
+
+After a Release build, run `python scripts/test_package.py` and `python scripts/package.py --testing` with Python 3.10+. This stages `dist/latest.zip`, `dist/repo.json` and checksums. The generator validates the SDK package against its runtime dependencies, API and version. The test feed refers to versioned ZIPs on the separate `tlplus-testing` branch. Stage all three files under `vX.Y.Z/` and copy the new manifest to the branch root in one commit. Keep old packages for cached manifests. Never replace a ZIP for an existing version.
+
+To rehearse an upgrade on Windows, download the versioned manifests from the testing branch (`v0.1.2/repo.json`, then `v0.2.0/repo.json`). Serve a folder containing only the first manifest as `repo.json` with `python -m http.server 8765 --bind 127.0.0.1`. If your Dalamud build allows local HTTP, use `http://127.0.0.1:8765/repo.json` as the only TL+ feed. Install, replace the file with the newer manifest and refresh. The packages still download from GitHub. Remove the temporary feed and stop the server afterwards.
+
+### Future stable releases
+
+GitHub Actions builds and tests on Windows with a hash-checked API 15 distribution. Branch and PR runs upload artifacts only. After live validation, a maintainer can push a matching `vX.Y.Z` tag to create a **draft** with the production manifest, package and checksums. Review before manually publishing as the latest stable release. Only then use `https://github.com/yugankk7/translator-plus/releases/latest/download/repo.json`. Each manifest points to its exact version's ZIP. Remove the test repository before switching. No hosted translation service is involved.

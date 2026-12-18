@@ -17,6 +17,20 @@ static void Check(bool ok, string message)
     if (!ok) throw new Exception(message);
 }
 
+// Test-only compatibility check against the actual pinned Dalamud manifest type.
+if (args.Length == 1)
+{
+    var type = typeof(IDalamudPlugin).Assembly.GetType("Dalamud.Plugin.Internal.Types.PluginManifest", true)!;
+    var feed = (Array)JsonConvert.DeserializeObject(File.ReadAllText(args[0]), type.MakeArrayType())!;
+    var manifest = feed.GetValue(0)!;
+    string? Field(string name) => type.GetProperty(name)!.GetValue(manifest)?.ToString();
+    Check(feed.Length == 1 && Field("InternalName") == "TLPlus" && Field("DalamudApiLevel") == "15" &&
+        Field("AssemblyVersion") == typeof(Plugin).Assembly.GetName().Version!.ToString() &&
+        Field("DownloadLinkInstall")?.StartsWith("https://") == true &&
+        Field("DownloadLinkUpdate") == Field("DownloadLinkInstall"), "Dalamud custom repository manifest");
+    Console.WriteLine("Feed parsed by the Dalamud API 15 manifest type.");
+}
+
 var options = new Settings { Enabled = true, ProtectedKey = [1, 2, 3] };
 Check(JsonConvert.DeserializeObject<Settings>(JsonConvert.SerializeObject(options))?.Translation ==
     new TranslationSettings(), "settings round-trip");
