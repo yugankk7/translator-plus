@@ -30,7 +30,7 @@ class PackageTests(unittest.TestCase):
             package(ARCHIVE, self.version, self.root, tag="v999")
 
     def test_reject_missing_or_unexpected_files(self):
-        for omit in ("ECommons.dll", "TLPlus.Core.dll", None):
+        for omit in ("ECommons.dll", "RebornMaterial.dll", "TLPlus.Core.dll", None):
             path = self.root / "bad.zip"
             with ZipFile(ARCHIVE) as src, ZipFile(path, "w") as dst:
                 for name in src.namelist():

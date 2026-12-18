@@ -1,10 +1,10 @@
 # TL+
 
-The stable release of TL+ (v1.0.0) translates FFXIV chat through the OpenAI Responses API. It requires Dalamud API 15 and a personal OpenAI API key.
+TL+ translates FFXIV chat through the OpenAI Responses API. It requires Dalamud API 15 and a personal OpenAI API key.
 
 [Square Enix prohibits third-party tools](https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216). Using them risks account penalties. This project is unaffiliated with Square Enix. This plugin is distributed through a custom repository and has not been submitted to Dalamud's official repository.
 
-[Download v1.0.0](https://github.com/yugankk7/translator-plus/releases/download/v1.0.0/latest.zip) · [Checksums](https://github.com/yugankk7/translator-plus/releases/download/v1.0.0/SHA256SUMS) · [In-game tests](#windows-owner-checklist)
+[Download latest](https://github.com/yugankk7/translator-plus/releases/latest/download/latest.zip) · [Checksums](https://github.com/yugankk7/translator-plus/releases/latest/download/SHA256SUMS) · [In-game tests](#windows-owner-checklist)
 
 ## Install the stable release
 
@@ -16,7 +16,9 @@ For a development install, extract the entire ZIP into its own folder, unblock t
 
 ## Usage
 
-1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, check **Enable TL+**, and save. Never put a key in chat.
+The Material settings window has four pages. **General** manages OpenAI access, **Incoming** selects messages to read, **Outgoing** sets the writing language, and **Appearance** previews accent colors. **Save** applies all pages. **Cancel** discards all edits.
+
+1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, turn on **Enable TL+**, and save. Never put a key in chat.
 2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. A later local line such as `[TL+][Party] Other Player: Mitigation` appears in native chat via Dalamud's general message channel. There is no translation overlay. Say and each cross-world linkshell (CWLS) slot are opt-in. To read across channels, change **Read from** as described below. TL+ ignores its own messages and suppressed events.
 3. **Outgoing** follows the channel beside FFXIV’s chat input. Select Party, Say or CWLS 1–8 in the game, check it with `/tl --where`, then enter `/tl hello`. TL+ translates and sends automatically. Japanese is the default target. **Say is public to nearby players.** Upgrading removes the destination dropdown and ignores your old saved destination. Your key, model, languages and incoming subscriptions are unchanged.
 4. Choose a model from the **OpenAI model** dropdown and save. GPT-4.1 mini is the default. The list is built in, so availability depends on your OpenAI account. If you previously entered a model ID that isn't listed, **Keep saved model (unlisted)** preserves it until you save a different selection.
@@ -24,7 +26,7 @@ For a development install, extract the entire ZIP into its own folder, unblock t
 
 ### Read Japanese across channels
 
-Open `/tl`, choose **Read from**, set **Read in** to English and save. Upgrading preserves existing subscriptions until you choose a broader mode.
+Open `/tl`, select **Incoming**, choose **Read from**, set **Read in** to English and save. Upgrading preserves existing subscriptions until you choose a broader mode.
 
 | Read from | What qualifies |
 | --- | --- |

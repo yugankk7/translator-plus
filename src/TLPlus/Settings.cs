@@ -1,6 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface;
+using Dalamud.Interface.Windowing;
+using RebornMaterial;
 using Dalamud.Configuration;
 using TLPlus.Core;
 
@@ -11,6 +14,7 @@ public sealed class Settings : IPluginConfiguration
 {
     public int Version { get; set; } = 1;
     public bool Enabled;
+    public int Accent;
     public TranslationSettings Translation = new();
     public byte[]? ProtectedKey;
 
@@ -71,10 +75,25 @@ internal sealed class OpenAiModelPicker
     }
 }
 
-internal sealed class SettingsWindow(Action<Settings> save)
+internal sealed class SettingsWindow : M3ShellWindow
 {
+    private readonly Action<Settings> save;
+    private int accent;
+    private static readonly uint[] Colors = [0x4285D4, 0x935ACD, 0x009688, 0xDB6257];
+
+    public SettingsWindow(Action<Settings> save)
+        : base("TL+ settings", "tlplus", "TL+", "TL+", new(820, 600),
+            new WindowSizeConstraints { MinimumSize = new(520, 380), MaximumSize = new(4096, 4096) })
+    {
+        this.save = save;
+        AddPage(new("general", "General", FontAwesomeIcon.Cog, "", "Translation and OpenAI access", General));
+        AddPage(new("incoming", "Incoming", FontAwesomeIcon.ArrowDown, "", "Choose which messages to read", Incoming));
+        AddPage(new("outgoing", "Outgoing", FontAwesomeIcon.ArrowUp, "", "Translate and send with /tl", Outgoing));
+        AddPage(new("appearance", "Appearance", FontAwesomeIcon.Palette, "", "Customize TL+", Appearance));
+    }
+
     private byte incomingCwls;
-    private bool open, enabled, party, say, forget, additionalContext, includeTells;
+    private bool enabled, party, say, forget, additionalContext, includeTells;
     private int source, scope;
     private OpenAiModelPicker model = new(null);
     private string read = "", write = "", key = "", error = "";
@@ -82,7 +101,9 @@ internal sealed class SettingsWindow(Action<Settings> save)
 
     public void Open(Settings current)
     {
-        if (open) return;
+        if (IsOpen) return;
+        accent = Math.Clamp(current.Accent, 0, Colors.Length - 1);
+        ApplyAccent();
         var options = current.Translation;
         enabled = current.Enabled;
         protectedKey = current.ProtectedKey;
@@ -98,63 +119,99 @@ internal sealed class SettingsWindow(Action<Settings> save)
         source = options.IncomingSource == "English" ? 1 : 0;
         forget = false;
         key = error = "";
-        open = true;
+        IsOpen = true;
     }
 
-    public void Draw()
+    public override void OnClose()
     {
-        if (!open) return;
-        if (ImGui.Begin("TL+ settings", ref open, ImGuiWindowFlags.AlwaysAutoResize))
+        key = "";
+        base.OnClose();
+    }
+
+    private void General()
+    {
+        using (M3Card.Begin("translation", "Translation", FontAwesomeIcon.Language))
         {
-            ImGui.Checkbox("Enable TL+", ref enabled);
-            ImGui.TextUnformatted("Selected messages and recent Party text go to OpenAI. API fees may apply.");
-            ImGui.TextUnformatted("The key is protected with Windows DPAPI for this user.");
-            ImGui.InputText(protectedKey == null ? "API key" : "Replace saved key", ref key, 512,
-                ImGuiInputTextFlags.Password);
-            if (protectedKey != null) ImGui.Checkbox("Remove saved key and disable TL+", ref forget);
-            ImGui.Combo("OpenAI model", ref model.Index, model.Labels, model.Labels.Length);
-            ImGui.Separator();
-            ImGui.TextUnformatted("Incoming only • Choose which channels to read.");
-            ImGui.Combo("Read from", ref scope,
-                ["Selected channels", "General tab (Japanese)", "All player channels (Japanese)"], 3);
-            if (scope == (int)IncomingScope.Selected)
-            {
-                ImGui.Combo("Incoming source", ref source, ["Japanese", "English"], 2);
-                ImGui.Checkbox("Party", ref party);
-                ImGui.SameLine();
-                ImGui.Checkbox("Say", ref say);
-                ImGui.TextUnformatted("Cross-world linkshells");
-                for (var i = 0; i < 8; i++)
-                {
-                    if (i % 4 != 0) ImGui.SameLine();
-                    var selected = (incomingCwls & (1 << i)) != 0;
-                    if (ImGui.Checkbox($"CWLS {i + 1}", ref selected))
-                        incomingCwls ^= (byte)(1 << i);
-                }
-            }
-            else
-            {
-                ImGui.TextUnformatted(scope == (int)IncomingScope.General
-                    ? "New lines in the first tab, including NPC and game text."
-                    : "All player channels, even those hidden from General.");
-                ImGui.TextUnformatted("Only messages containing kana or kanji go to OpenAI.");
-                ImGui.Checkbox("Include private incoming tells", ref includeTells);
-            }
-            ImGui.Checkbox("Include recent text from the same Say or CWLS channel", ref additionalContext);
-            ImGui.TextUnformatted("Context sent to OpenAI: up to 6 incoming lines per channel, 2 minutes.");
-            ImGui.InputText("Read in", ref read, 48);
-            ImGui.Separator();
-            ImGui.TextUnformatted("Outgoing • /tl uses the channel selected in FFXIV.");
-            ImGui.InputText("Write in", ref write, 48);
-            ImGui.TextUnformatted("Party, Say (public) or CWLS 1–8. Check with /tl --where.");
-            ImGui.TextUnformatted("Changing channels cancels a pending message.");
-            if (error.Length != 0) ImGui.TextUnformatted(error);
-            if (ImGui.Button("Save")) Save();
-            ImGui.SameLine();
-            if (ImGui.Button("Cancel")) open = false;
+            M3Widgets.RowSwitch("Enable TL+", ref enabled,
+                "Selected messages and recent Party text go to OpenAI. API fees may apply.");
+            M3Widgets.RowCombo("OpenAI model", ref model.Index, model.Labels);
         }
-        ImGui.End();
-        if (!open) key = "";
+        using (M3Card.Begin("access", "OpenAI access", FontAwesomeIcon.Key))
+        {
+            M3Widgets.RowText(protectedKey == null ? "API key" : "Replace saved key", ref key,
+                supporting: "Protected with Windows DPAPI for this user.", maxLength: 512, password: true);
+            if (protectedKey != null)
+                M3Widgets.RowSwitch("Remove saved key and disable TL+", ref forget);
+        }
+        Actions();
+    }
+
+    private void Incoming()
+    {
+        using (M3Card.Begin("read", "Incoming translation", FontAwesomeIcon.Language))
+        {
+            M3Widgets.RowText("Read in", ref read, maxLength: 48);
+            M3Widgets.RowCombo("Read from", ref scope,
+                ["Selected channels", "General tab (Japanese)", "All player channels (Japanese)"]);
+            if (scope == (int)IncomingScope.Selected)
+                M3Widgets.RowCombo("Incoming source", ref source, ["Japanese", "English"]);
+            else
+                M3Widgets.RowSwitch("Include private incoming tells", ref includeTells,
+                    (scope == (int)IncomingScope.General
+                        ? "New lines in the first tab, including NPC and game text."
+                        : "All player channels, even those hidden from General.") +
+                    " Only messages containing kana or kanji go to OpenAI.");
+            M3Widgets.RowSwitch("Include recent Say and CWLS messages", ref additionalContext,
+                "OpenAI receives up to 6 incoming lines from the same channel within the last 2 minutes.");
+        }
+        if (scope == (int)IncomingScope.Selected)
+        {
+            using (M3Card.Begin("channels", "Chat channels", FontAwesomeIcon.Comments))
+            {
+                M3Widgets.RowSwitch("Party", ref party);
+                M3Widgets.RowSwitch("Say", ref say);
+            }
+            using var linkshells = M3Card.Begin("cwls", "Cross-world linkshells", FontAwesomeIcon.Users);
+            for (var i = 0; i < 8; i++)
+            {
+                var selected = (incomingCwls & (1 << i)) != 0;
+                if (M3Widgets.RowSwitch($"CWLS {i + 1}", ref selected))
+                    incomingCwls ^= (byte)(1 << i);
+            }
+        }
+        Actions();
+    }
+
+    private void Outgoing()
+    {
+        using (M3Card.Begin("write", "Outgoing translation", FontAwesomeIcon.PaperPlane))
+        {
+            M3Widgets.RowText("Write in", ref write, maxLength: 48,
+                supporting: "/tl sends to the selected Party, Say (public) or CWLS 1–8 channel.");
+            ImGui.TextWrapped("Check the destination with /tl --where. Changing channels cancels a pending message.");
+        }
+        Actions();
+    }
+
+    private void ApplyAccent() => M3.Settings.UiAccentColor = M3ColorMath.FromRgb(Colors[accent]);
+
+    private void Appearance()
+    {
+        using (M3Card.Begin("theme", "Theme", FontAwesomeIcon.Palette))
+        {
+            if (M3Widgets.RowCombo("Accent color", ref accent, ["Blue", "Violet", "Teal", "Coral"]))
+                ApplyAccent();
+        }
+        Actions();
+    }
+
+    private void Actions()
+    {
+        if (error.Length != 0) ImGui.TextWrapped(error);
+        if (M3Widgets.Button("save", forget ? "Remove key and save" : "Save",
+            forget ? M3ButtonStyle.Danger : M3ButtonStyle.Filled)) Save();
+        ImGui.SameLine();
+        if (M3Widgets.Button("cancel", "Cancel")) IsOpen = false;
     }
 
     private void Save()
@@ -181,13 +238,14 @@ internal sealed class SettingsWindow(Action<Settings> save)
             }
             save(new Settings
             {
+                Accent = accent,
                 Enabled = enabled && !forget,
                 ProtectedKey = secret,
                 Translation = new(read.Trim(), write.Trim(), model.ModelId,
                     source == 0 ? "Japanese" : "English", party, say, incomingCwls,
                     additionalContext, (IncomingScope)scope, includeTells)
             });
-            open = false;
+            IsOpen = false;
         }
         catch (Exception)
         {

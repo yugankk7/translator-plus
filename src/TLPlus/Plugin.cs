@@ -1,3 +1,5 @@
+using RebornMaterial;
+using Dalamud.Interface.Windowing;
 using Dalamud.Game.Chat;
 using Dalamud.Game.Command;
 using Dalamud.Plugin;
@@ -23,6 +25,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     };
     private readonly SettingsWindow window;
     private readonly bool registered;
+    private readonly WindowSystem windows = new("TLPlus");
     private readonly Action<string> send;
     private readonly ITranslator? translatorOverride;
     private readonly GeneralTab general;
@@ -58,6 +61,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         this.client = client;
         settings = plugin.GetPluginConfig() as Settings ?? new Settings();
         window = new SettingsWindow(Save);
+        windows.AddWindow(window);
         registered = commands.AddHandler(Command, new CommandInfo(OnCommand)
         {
             HelpMessage = "Translate and send to the selected Party, Say (public) or CWLS channel. /tl --where checks the selection. /tl opens settings."
@@ -65,10 +69,25 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         if (!registered) Error("/tl is already registered. Outgoing translation is unavailable.");
         plugin.UiBuilder.OpenMainUi += OpenSettings;
         plugin.UiBuilder.OpenConfigUi += OpenSettings;
-        plugin.UiBuilder.Draw += window.Draw;
+        plugin.UiBuilder.Draw += DrawSettings;
         framework.Update += Update;
         chat.CheckMessageHandled += BeforeChat;
         chat.ChatMessageUnhandled += OnChat;
+    }
+
+    private void DrawSettings()
+    {
+        if (!M3.IsInitialized)
+        {
+            if (!window.IsOpen) return;
+            M3.Initialize(plugin);
+            M3Brand.Name = "TL+";
+            M3Brand.Version = typeof(Plugin).Assembly.GetName().Version?.ToString(3) ?? "";
+            M3Brand.SetLogoResource(typeof(Plugin).Assembly, "TLPlus.icon.png");
+            M3Brand.FallbackIcon = Dalamud.Interface.FontAwesomeIcon.Language;
+        }
+        M3.BeginFrame();
+        windows.Draw();
     }
 
     private void OpenSettings() => window.Open(settings);
@@ -218,11 +237,13 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         chat.ChatMessageUnhandled -= OnChat;
         general.Clear();
         framework.Update -= Update;
-        plugin.UiBuilder.Draw -= window.Draw;
+        plugin.UiBuilder.Draw -= DrawSettings;
         plugin.UiBuilder.OpenMainUi -= OpenSettings;
         plugin.UiBuilder.OpenConfigUi -= OpenSettings;
         if (registered) commands.RemoveHandler(Command);
         engine?.Dispose();
+        windows.RemoveAllWindows();
+        if (M3.IsInitialized) M3.Dispose();
         http.Dispose();
     }
 }

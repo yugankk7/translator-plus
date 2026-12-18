@@ -30,7 +30,7 @@ def inspect(archive, version):
         target = deps["targets"][deps["runtimeTarget"]["name"]]
         require("TLPlus/" + version in target, "Dependency manifest version mismatch")
         libraries = {Path(path).name for lib in target.values() for path in lib.get("runtime", {})}
-        require({"TLPlus.dll", "TLPlus.Core.dll", "ECommons.dll",
+        require({"TLPlus.dll", "TLPlus.Core.dll", "ECommons.dll", "RebornMaterial.dll",
                  "System.Security.Cryptography.ProtectedData.dll"} <= libraries, "Missing runtime entry")
         require(names == libraries | {"TLPlus.json", "TLPlus.deps.json"} | (names & {"TLPlus.Core.pdb"}),
                 "Missing dependencies or unexpected files")

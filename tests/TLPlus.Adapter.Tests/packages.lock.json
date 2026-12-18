@@ -1,7 +1,7 @@
 {
   "version": 1,
   "dependencies": {
-    "net10.0-windows7.0": {
+    "net10.0-windows10.0.26100": {
       "DotNet.ReproducibleBuilds": {
         "type": "Direct",
         "requested": "[1.2.39, )",
@@ -18,6 +18,11 @@
         "resolved": "3.2.1.30",
         "contentHash": "ZtTw5M0iZafys+bHMT2x1MVOCPZNt5Q3xN9cD2SaLVagaEUge4HEvpA/fK9m4ByJoLg402U7fOEPlfIkb9cZ8Q=="
       },
+      "RebornMaterial": {
+        "type": "Transitive",
+        "resolved": "7.5.8.22",
+        "contentHash": "VSJhwU3duF9VFAHh3cn+ZDZdMPUYg0qARPNehhLruxM64vy+XBXIhKFDKMUw3bzet0Yo5FRdoBcNotHELqP0mA=="
+      },
       "System.Security.Cryptography.ProtectedData": {
         "type": "Transitive",
         "resolved": "10.0.16",
@@ -28,6 +33,7 @@
         "dependencies": {
           "DalamudPackager": "[15.0.0, )",
           "ECommons": "[3.2.1.30, )",
+          "RebornMaterial": "[7.5.8.22, )",
           "System.Security.Cryptography.ProtectedData": "[10.0.16, )",
           "TLPlus.Core": "[1.0.0, )"
         }
