@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -79,7 +80,7 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
     public async Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct)
     {
         var key = apiKey();
-        if (!ValidKey(key)) throw new InvalidOperationException("OpenAI key not configured.");
+        if (!ValidKey(key)) throw new CryptographicException("OpenAI key not configured.");
         var input = JsonSerializer.Serialize(new
         {
             direction = request.Direction.ToString(),
@@ -101,7 +102,7 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
         });
         using var response = await http.SendAsync(message, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"Translation API HTTP {(int)response.StatusCode}.");
+            throw new HttpRequestException($"Translation API HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
         var root = doc.RootElement;
         if (root.GetProperty("status").GetString() != "completed")

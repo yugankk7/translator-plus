@@ -11,6 +11,12 @@ TL+ is a Phase 1 Dalamud API 15 development plugin for FFXIV. It translates play
 3. **Outgoing** sends automatically after an explicit command such as `/tl hello`. The model detects the source language. Japanese is the default target. **The destination is always the configured channel**, even if a different chat tab or tell is active. Party is the default. Selecting Say makes the message public to nearby players. CWLS 1–8 work without a party. Incoming settings are independent of this choice.
 4. Settings also let you change the model (default `gpt-4.1-mini`), incoming source, reading and writing languages, replace the key or remove it and disable TL+. A conflicting `/tl` registration stays with its owner. Use Dalamud's settings button in that case.
 
+### Check before sending
+
+Use `/tl --where` for a local destination reminder without an API call or game submission. This checks the setting only. Open `/tl` to change it. Arguments starting with `--` are reserved. No active-channel mode is enabled. API 15 does not expose a reliable compose destination through its public chat service.
+
+Failures show a local hint (key, access, model, quota, timeout, connectivity or output validation). Incoming failures are limited to one notice per 30 seconds. For an uncertain game submission, check the destination before typing another command.
+
 ### Testing a CWLS
 
 Check which numbered slot holds the intended linkshell on your current character. Open `/tl`, set **/tl destination** to that slot (for example **CWLS 2**), and save. To translate incoming messages too, check that slot under **Cross-world linkshells**. The checkboxes alone do not change where `/tl` sends.
@@ -52,6 +58,7 @@ Before moving on to persistent learning, verify the following in Windows FFXIV w
 
 - [ ] Run both test suites on Windows. Load the development DLL in Dalamud, open settings, save a key, reload, and verify that the encrypted key works. Verify removal and disabling.
 - [ ] Have another party member send Japanese text. Confirm the original remains, a single local translation appears with the correct name and channel, and the other player receives nothing from TL+. Check English, own echoes, duplicate messages and tells.
+- [ ] Run `/tl --where` before each send. Confirm the configured destination appears only locally. Verify a typo such as `/tl --wher` is rejected.
 - [ ] With a different chat channel active, enter `/tl hello`. Confirm exactly one Japanese message reaches Party and no echo is translated. Verify the game accepts the command and the ECommons submission on this client build.
 - [ ] While solo, select a consenting test CWLS for both directions. Check that `/tl hello` reaches that slot once. Ask another member to send Japanese text and verify that only you see the appended translation. Confirm unselected slots stay untranslated.
 - [ ] Change party or settings while a request is in flight. Verify cancellation, no stale delivery and no context carried forward. Also test an invalid key, a missing party, logout and plugin unload.

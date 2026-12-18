@@ -202,6 +202,20 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     await Pump(() => errors.Last().Contains("Destination changed"));
     Check(sent.Count == 2, "no fallback or redirection if CWLS destination changes");
 }
+options.Translation = new(Destination: ChatChannel.Say);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
+{
+    int count = model.Count;
+    command!.Handler("/tl", " --where ");
+    Check(local.Last().Contains("Say (public"), "show explicit public destination");
+    command.Handler("/tl", "--where typo");
+    Check(errors.Last().Contains("Unknown option"), "options fail closed");
+    options.Translation = new(Destination: (ChatChannel)999);
+    command.Handler("/tl", "hello");
+    tick!(framework);
+    Check(errors.Last().Contains("Invalid destination") && model.Count == count && sent.Count == 2,
+        "status, unknown options and invalid config never translate or send");
+}
 Check(ChatAdapter.Command(ChatChannel.Say, "hello") == "/say hello", "fixed public destination");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 

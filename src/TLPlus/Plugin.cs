@@ -52,7 +52,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         window = new SettingsWindow(Save);
         registered = commands.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Translate and send to the configured destination (default Party). Use /tl alone for settings."
+            HelpMessage = "Translate and send to the configured destination (default Party). /tl --where checks the destination. /tl opens settings."
         });
         if (!registered) Error("/tl is already registered. Outgoing translation is unavailable.");
         plugin.UiBuilder.OpenMainUi += OpenSettings;
@@ -109,7 +109,21 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
             OpenSettings();
             return;
         }
-        if (!settings.Enabled || settings.ProtectedKey == null)
+        arguments = arguments.TrimStart();
+        if (arguments.StartsWith("--", StringComparison.Ordinal))
+        {
+            if (!arguments.TrimEnd().Equals("--where", StringComparison.OrdinalIgnoreCase))
+                Error("Unknown option. Use /tl --where or /tl for settings. Nothing was sent.");
+            else if (!Enum.IsDefined(settings.Translation.Destination))
+                Error("Invalid destination. Open /tl and select a channel.");
+            else
+                chat.Print($"[TL+] {SettingsWindow.Route(settings.Translation.Destination)} " +
+                    "Active chat is ignored. Open /tl to change.");
+            return;
+        }
+        if (!Enum.IsDefined(settings.Translation.Destination))
+            Error("Invalid destination. Open /tl and select a channel. Nothing was sent.");
+        else if (!settings.Enabled || settings.ProtectedKey == null)
             Error("Configure an OpenAI key and enable TL+ with /tl first.");
         else if (!PlayerReady)
             Error("Player session unavailable. Try /tl again when your character is ready.");

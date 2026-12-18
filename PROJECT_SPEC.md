@@ -24,3 +24,8 @@
 - No blocking network calls on framework thread; no recursion on own output; keys not logged.
 - Automated tests on translation client with mocked network, prompt and input validation, context, error handling as possible.
 - Document actual build/test results and any unverified Dalamud integration; Windows FFXIV runtime test required.
+
+## Validation gates
+
+- v0.1.1 (`f901025` on main) is the recovery point. The owner loaded it in FFXIV and confirmed outgoing English → Japanese in CWLS 2. Party and incoming chat still need live tests.
+- v0.1.2 adds destination inspection and actionable errors. The API 15 `IChatGui` exposes chat events and printing. Neither an incoming log type nor a visible tab identifies the compose target. Keep fixed destinations until a supported source can identify the target at enqueue and revalidate it at send, including temporary overrides. Never fall back on a mismatch.

@@ -35,6 +35,14 @@ internal sealed class SettingsWindow(Action<Settings> save)
     private static readonly string[] Destinations = Enum.GetValues<ChatChannel>()
         .Select(channel => channel == ChatChannel.Say ? "Say (public)" : channel.Label()).ToArray();
 
+    internal static string Route(ChatChannel channel) => channel switch
+    {
+        ChatChannel.Party => "/tl → Party (requires a verified party).",
+        ChatChannel.Say => "/tl → Say (public to nearby players).",
+        _ when channel.CwlsSlot() is int slot => $"/tl → CWLS {slot} (check this character's slot).",
+        _ => "Choose a valid /tl destination."
+    };
+
     private byte incomingCwls;
     private bool open, enabled, party, say, forget;
     private int source, destination;
@@ -54,7 +62,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
         read = options.ReadLanguage;
         write = options.WriteLanguage;
         source = options.IncomingSource == "English" ? 1 : 0;
-        destination = (int)options.Destination;
+        destination = Enum.IsDefined(options.Destination) ? (int)options.Destination : -1;
         forget = false;
         key = error = "";
         open = true;
@@ -73,7 +81,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
             if (protectedKey != null) ImGui.Checkbox("Remove saved key and disable TL+", ref forget);
             ImGui.InputText("OpenAI model", ref model, 96);
             ImGui.Separator();
-            ImGui.TextUnformatted("Incoming translations appear locally in chat.");
+            ImGui.TextUnformatted("Incoming only • Choose which channels to read.");
             ImGui.Checkbox("Party", ref party);
             ImGui.SameLine();
             ImGui.Checkbox("Say", ref say);
@@ -88,11 +96,10 @@ internal sealed class SettingsWindow(Action<Settings> save)
             ImGui.Combo("Incoming source", ref source, ["Japanese", "English"], 2);
             ImGui.InputText("Read in", ref read, 48);
             ImGui.Separator();
-            ImGui.TextUnformatted("/tl always sends to the destination below, regardless of your active chat.");
+            ImGui.TextUnformatted("Outgoing only • /tl ignores active chat. Check with /tl --where.");
             ImGui.InputText("Write in", ref write, 48);
             ImGui.Combo("/tl destination", ref destination, Destinations, Destinations.Length);
-            if (((ChatChannel)destination).CwlsSlot() is int slot)
-                ImGui.TextUnformatted($"Check slot {slot} in game. TL+ cannot verify the linkshell name.");
+            ImGui.TextUnformatted(Route((ChatChannel)destination));
             if (error.Length != 0) ImGui.TextUnformatted(error);
             if (ImGui.Button("Save")) Save();
             ImGui.SameLine();
@@ -104,6 +111,11 @@ internal sealed class SettingsWindow(Action<Settings> save)
 
     private void Save()
     {
+        if (!forget && !Enum.IsDefined((ChatChannel)destination))
+        {
+            error = "Select a valid /tl destination.";
+            return;
+        }
         if (!forget && (!ChatText.IsSafeLocal(model) || !ChatText.IsSafeLocal(read) ||
             !ChatText.IsSafeLocal(write) || (key.Length != 0 && !OpenAiTranslator.ValidKey(key.Trim()))))
         {

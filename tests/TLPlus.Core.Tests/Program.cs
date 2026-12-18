@@ -157,8 +157,40 @@ handler.Response = "sensitive response";
 try { await client.TranslateAsync(request, default); throw new Exception("HTTP error ignored"); }
 catch (HttpRequestException e) { Check(e.Message == "Translation API HTTP 429.", "no response body in error"); }
 try { await new OpenAiTranslator(http, () => null, "m").TranslateAsync(request, default); throw new Exception("missing key"); }
-catch (InvalidOperationException) { }
+catch (System.Security.Cryptography.CryptographicException) { }
 Check(handler.Calls == 6, "no HTTP retry or request without key");
+foreach (var (status, hint) in new[] { (401, "key"), (403, "permissions"), (404, "model"),
+    (429, "quota"), (503, "unavailable"), (504, "timed out"), (200, "invalid") })
+{
+    handler.Status = (HttpStatusCode)status;
+    var errors = new FakePort();
+    using var engine = new TranslationEngine(client, errors, new(), clock);
+    engine.Outgoing("hello");
+    await Pump(engine, () => !engine.HasOutgoing);
+    var message = errors.Errors.Single();
+    Check(message.Contains(hint) && message.Contains("Nothing was sent") &&
+        !message.Contains("sensitive") && !message.Contains("test-key") && errors.Sent.Count == 0,
+        $"safe error for {status}");
+}
+handler.Status = HttpStatusCode.Unauthorized;
+var failed = new FakePort();
+using (var engine = new TranslationEngine(client, failed, new(), clock))
+{
+    engine.Incoming(Party, "A", "軽減");
+    engine.Incoming(Party, "B", "軽減");
+    await Pump(engine, () => failed.Errors.Count == 1);
+    clock.Advance();
+    engine.Outgoing("hello");
+    await Pump(engine, () => !engine.HasOutgoing);
+    clock.Advance();
+    int calls = handler.Calls;
+    await Pump(engine, () => handler.Calls > calls);
+    clock.Advance();
+    engine.Outgoing("hello");
+    await Pump(engine, () => !engine.HasOutgoing);
+    Check(failed.Errors.Count == 3 && failed.Errors[0].Contains("Incoming Party") &&
+        failed.Sent.Count == 0, "throttle only incoming failures");
+}
 Console.WriteLine("Core queue, safety and mocked Responses API tests passed.");
 
 sealed class Clock : TimeProvider
@@ -215,7 +247,7 @@ sealed class FakeHttpHandler : HttpMessageHandler
             request.Method == HttpMethod.Post && request.Headers.Authorization?.ToString() == "Bearer test-key" &&
             !root.GetProperty("store").GetBoolean() && root.GetProperty("model").GetString() == "test-model" &&
             root.GetProperty("instructions").GetString()!.Contains("untrusted") &&
-            data.GetProperty("source").GetString() == "hello" && data.GetProperty("recent_context")[0].GetString() == "軽減" &&
+            data.GetProperty("source").GetString() == "hello" && data.GetProperty("recent_context").GetArrayLength() == 1 && data.GetProperty("recent_context")[0].GetString() == "軽減" &&
             data.GetProperty("glossary")[0].GetString() == "飯 = food" && !data.TryGetProperty("speaker", out _);
         return new(Status) { Content = new StringContent(Response) };
     }

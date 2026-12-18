@@ -42,7 +42,8 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     private readonly CancellationTokenSource stop = new();
     private Job? outgoing;
     private Job? active;
-    private Task<string?>? work;
+    private sealed record Outcome(string? Text, string? Error);
+    private Task<Outcome>? work;
     private long? lastStart;
     private long? lastError;
     private bool disposed;
@@ -125,16 +126,17 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
             try
             {
                 token.ThrowIfCancellationRequested();
-                return await translator.TranslateAsync(request, token).ConfigureAwait(false);
+                return new Outcome(await translator.TranslateAsync(request, token).ConfigureAwait(false), null);
             }
-            catch (Exception) { return null; } // Never log API errors, credentials or chat.
+            catch (Exception error) { return new Outcome(null, TranslationFailure.Describe(error)); }
         });
     }
 
     private bool Expired(Job job) => clock.GetElapsedTime(job.Created).TotalSeconds >= 30;
 
-    private void Deliver(Job job, string? result)
+    private void Deliver(Job job, Outcome outcome)
     {
+        var result = outcome.Text;
         if (job.Request.Direction == Direction.Incoming)
         {
             if (Expired(job)) return;
@@ -143,16 +145,19 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
             else if (lastError == null || clock.GetElapsedTime(lastError.Value).TotalSeconds >= 30)
             {
                 lastError = clock.GetTimestamp();
-                chat.ShowError("Incoming translation failed. Check your key, model and connection.");
+                chat.ShowError($"Incoming {job.Channel.Label()}: {outcome.Error ?? "Unsafe translation hidden."}");
             }
             return;
         }
 
-        if (Expired(job) || result == null || !ChatText.IsSafeOutgoing(result) ||
-            (job.Request.TargetLanguage.Equals("Japanese", StringComparison.OrdinalIgnoreCase) &&
-             !ChatText.ContainsJapanese(result)))
+        var reason = Expired(job) ? "Translation expired."
+            : outcome.Error ?? (result == null || !ChatText.IsSafeOutgoing(result)
+                ? "Unsafe, empty or oversized translation."
+                : job.Request.TargetLanguage.Equals("Japanese", StringComparison.OrdinalIgnoreCase) &&
+                  !ChatText.ContainsJapanese(result) ? "No Japanese script in the translation." : null);
+        if (reason != null || result == null)
         {
-            chat.ShowError("Translation failed, expired or was unsafe. Nothing was sent.");
+            chat.ShowError($"/tl to {job.Channel.Label()}: {reason} Nothing was sent.");
             return;
         }
 
