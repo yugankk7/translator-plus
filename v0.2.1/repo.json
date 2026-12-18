@@ -1,0 +1,28 @@
+[
+  {
+    "Author": "yugankk7",
+    "Name": "TL+",
+    "InternalName": "TLPlus",
+    "AssemblyVersion": "0.2.1.0",
+    "Description": "Shows translations in native chat. Configure a personal OpenAI key and chat channels in settings before use.",
+    "ApplicableVersion": "any",
+    "RepoUrl": "https://github.com/yugankk7/translator-plus",
+    "Tags": [
+      "chat",
+      "translation"
+    ],
+    "DalamudApiLevel": 15,
+    "LoadRequiredState": 0,
+    "LoadSync": false,
+    "CanUnloadAsync": false,
+    "LoadPriority": 0,
+    "Punchline": "Translate player chat and send a translation with /tl.",
+    "AcceptsFeedback": true,
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.1/latest.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.1/latest.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/yugankk7/translator-plus/tlplus-testing/v0.2.1/latest.zip",
+    "LastUpdate": 1797588358,
+    "IsHide": false,
+    "IsTestingExclusive": false
+  }
+]
