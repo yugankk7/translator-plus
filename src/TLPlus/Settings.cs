@@ -32,7 +32,7 @@ public sealed class Settings : IPluginConfiguration
 
 internal sealed class SettingsWindow(Action<Settings> save)
 {
-    private static readonly string[] Destinations = Enum.GetValues<ChatChannel>()
+    private static readonly string[] Destinations = Enum.GetValues<ChatChannel>().Where(c => c.CanSend())
         .Select(channel => channel == ChatChannel.Say ? "Say (public)" : channel.Label()).ToArray();
 
     internal static string Route(ChatChannel channel) => channel switch
@@ -44,8 +44,8 @@ internal sealed class SettingsWindow(Action<Settings> save)
     };
 
     private byte incomingCwls;
-    private bool open, enabled, party, say, forget, additionalContext;
-    private int source, destination;
+    private bool open, enabled, party, say, forget, additionalContext, includeTells;
+    private int source, destination, scope;
     private string model = "", read = "", write = "", key = "", error = "";
     private byte[]? protectedKey;
 
@@ -56,6 +56,8 @@ internal sealed class SettingsWindow(Action<Settings> save)
         enabled = current.Enabled;
         protectedKey = current.ProtectedKey;
         additionalContext = options.AdditionalContext;
+        scope = (int)options.Scope;
+        includeTells = options.IncludeTells;
         party = options.Party;
         say = options.Say;
         incomingCwls = options.IncomingCwls;
@@ -63,7 +65,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
         read = options.ReadLanguage;
         write = options.WriteLanguage;
         source = options.IncomingSource == "English" ? 1 : 0;
-        destination = Enum.IsDefined(options.Destination) ? (int)options.Destination : -1;
+        destination = options.Destination.CanSend() ? (int)options.Destination : -1;
         forget = false;
         key = error = "";
         open = true;
@@ -83,20 +85,33 @@ internal sealed class SettingsWindow(Action<Settings> save)
             ImGui.InputText("OpenAI model", ref model, 96);
             ImGui.Separator();
             ImGui.TextUnformatted("Incoming only • Choose which channels to read.");
-            ImGui.Checkbox("Party", ref party);
-            ImGui.SameLine();
-            ImGui.Checkbox("Say", ref say);
-            ImGui.TextUnformatted("Cross-world linkshells");
-            for (var i = 0; i < 8; i++)
+            ImGui.Combo("Read from", ref scope,
+                ["Selected channels", "General tab (Japanese)", "All player channels (Japanese)"], 3);
+            if (scope == (int)IncomingScope.Selected)
             {
-                if (i % 4 != 0) ImGui.SameLine();
-                var selected = (incomingCwls & (1 << i)) != 0;
-                if (ImGui.Checkbox($"CWLS {i + 1}", ref selected))
-                    incomingCwls ^= (byte)(1 << i);
+                ImGui.Combo("Incoming source", ref source, ["Japanese", "English"], 2);
+                ImGui.Checkbox("Party", ref party);
+                ImGui.SameLine();
+                ImGui.Checkbox("Say", ref say);
+                ImGui.TextUnformatted("Cross-world linkshells");
+                for (var i = 0; i < 8; i++)
+                {
+                    if (i % 4 != 0) ImGui.SameLine();
+                    var selected = (incomingCwls & (1 << i)) != 0;
+                    if (ImGui.Checkbox($"CWLS {i + 1}", ref selected))
+                        incomingCwls ^= (byte)(1 << i);
+                }
+            }
+            else
+            {
+                ImGui.TextUnformatted(scope == (int)IncomingScope.General
+                    ? "New lines in the first tab, including NPC and game text."
+                    : "All player channels, even those hidden from General.");
+                ImGui.TextUnformatted("Only messages containing kana or kanji go to OpenAI.");
+                ImGui.Checkbox("Include private incoming tells", ref includeTells);
             }
             ImGui.Checkbox("Include recent text from the same Say or CWLS channel", ref additionalContext);
             ImGui.TextUnformatted("Context sent to OpenAI: up to 6 incoming lines per channel, 2 minutes.");
-            ImGui.Combo("Incoming source", ref source, ["Japanese", "English"], 2);
             ImGui.InputText("Read in", ref read, 48);
             ImGui.Separator();
             ImGui.TextUnformatted("Outgoing only • /tl ignores active chat. Check with /tl --where.");
@@ -114,7 +129,7 @@ internal sealed class SettingsWindow(Action<Settings> save)
 
     private void Save()
     {
-        if (!forget && !Enum.IsDefined((ChatChannel)destination))
+        if (!forget && (!((ChatChannel)destination).CanSend() || !Enum.IsDefined((IncomingScope)scope)))
         {
             error = "Select a valid /tl destination.";
             return;
@@ -139,7 +154,8 @@ internal sealed class SettingsWindow(Action<Settings> save)
                 Enabled = enabled && !forget,
                 ProtectedKey = secret,
                 Translation = new(read.Trim(), write.Trim(), model.Trim(),
-                    source == 0 ? "Japanese" : "English", party, say, (ChatChannel)destination, incomingCwls, additionalContext)
+                    source == 0 ? "Japanese" : "English", party, say, (ChatChannel)destination, incomingCwls,
+                    additionalContext, (IncomingScope)scope, includeTells)
             });
             open = false;
         }

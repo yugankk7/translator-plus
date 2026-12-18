@@ -271,6 +271,32 @@ using (var engine = new TranslationEngine(client, failed, new(), clock))
     Check(failed.Errors.Count == 3 && failed.Errors[0].Contains("Incoming Party") &&
         failed.Sent.Count == 0, "throttle only incoming failures");
 }
+foreach (var scope in new[] { IncomingScope.General, IncomingScope.AllPlayers })
+{
+    var network = new FakeHttpHandler();
+    using var testHttp = new HttpClient(network);
+    var api = new OpenAiTranslator(testHttp, () => "test-key", "test-model");
+    var output = new FakePort();
+    var broad = new TranslationSettings(IncomingSource: "English", Scope: scope, AdditionalContext: true);
+    using var engine = new TranslationEngine(api, output, broad, clock);
+    foreach (string ignored in new[] { "testtlplugin", "You use Prudent Touch ➜ Success!",
+        "Quality increases by 951.", "Durability decreases by 5.", "w www", "MT H1 D4", "・ーﾞ！", "😀" })
+        Check(!engine.Incoming(Say, "日本語", ignored), "filter by message only");
+    Check(!engine.Incoming(Tell, "A", "内緒"), "no automatic opt-in to private chat");
+    engine.Tick();
+    Check(network.Calls == 0, "no API request for English, punctuation, emoji or private tells");
+    foreach (string jp in new[] { "軽減", "H1 よろしく", "ｱﾘｶﾞﾄｳ", "アリガトウ" })
+    {
+        clock.Advance();
+        int previous = network.Calls;
+        Check(engine.Incoming(Say, "日本語", jp), "kana, half-width, kanji or mixed input");
+        await Pump(engine, () => network.Calls > previous && network.LastSource == jp);
+        Check(network.LastContext.All(ChatText.ContainsJapanese) && !network.LastContext.Contains("日本語"),
+            "only matching source bodies are sent in context");
+    }
+    Check(network.Calls == 4 && network.LastContext.SequenceEqual(["軽減", "H1 よろしく", "ｱﾘｶﾞﾄｳ"])
+        && output.Sent.Count == 0, "incoming filtering precedes context, API and display");
+}
 Console.WriteLine("Core queue, safety and mocked Responses API tests passed.");
 
 sealed class Clock : TimeProvider
@@ -313,6 +339,8 @@ sealed class FakeHttpHandler : HttpMessageHandler
 {
     public int Calls;
     public bool Valid;
+    public volatile string? LastSource;
+    public string[] LastContext = [];
     public HttpStatusCode Status = HttpStatusCode.OK;
     public string Response = """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"こんにちは"}]}]}""";
 
@@ -323,6 +351,8 @@ sealed class FakeHttpHandler : HttpMessageHandler
         var root = json.RootElement;
         using var input = JsonDocument.Parse(root.GetProperty("input").GetString()!);
         var data = input.RootElement;
+        LastContext = data.GetProperty("recent_context").EnumerateArray().Select(x => x.GetString()!).ToArray();
+        LastSource = data.GetProperty("source").GetString();
         Valid = request.RequestUri?.AbsoluteUri == "https://api.openai.com/v1/responses" &&
             request.Method == HttpMethod.Post && request.Headers.Authorization?.ToString() == "Bearer test-key" &&
             !root.GetProperty("store").GetBoolean() && root.GetProperty("model").GetString() == "test-model" &&

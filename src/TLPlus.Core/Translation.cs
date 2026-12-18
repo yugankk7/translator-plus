@@ -7,6 +7,8 @@ using System.Text.Json;
 
 namespace TLPlus.Core;
 
+public enum IncomingScope { Selected, General, AllPlayers }
+
 public enum Direction { Incoming, Outgoing }
 
 public sealed record TranslationSettings(
@@ -18,16 +20,32 @@ public sealed record TranslationSettings(
     bool Say = false,
     ChatChannel Destination = ChatChannel.Party,
     byte IncomingCwls = 0,
-    bool AdditionalContext = false)
+    bool AdditionalContext = false,
+    IncomingScope Scope = IncomingScope.Selected,
+    bool IncludeTells = false)
 {
-    public bool ListensTo(ChatChannel channel) => channel switch
+    public string EffectiveSource => Scope == IncomingScope.Selected ? IncomingSource : "Japanese";
+
+    public bool ListensTo(ChatChannel channel) => Scope switch
+    {
+        IncomingScope.Selected => Selected(channel),
+        IncomingScope.General or IncomingScope.AllPlayers => channel switch
+        {
+            ChatChannel.Tell => IncludeTells,
+            ChatChannel.Npc or ChatChannel.Game => Scope == IncomingScope.General,
+            _ => Enum.IsDefined(channel)
+        },
+        _ => false
+    };
+
+    private bool Selected(ChatChannel channel) => channel switch
     {
         ChatChannel.Party => Party,
         ChatChannel.Say => Say,
         _ => channel.CwlsSlot() is int slot && (IncomingCwls & (1 << (slot - 1))) != 0
     };
 
-    public bool MatchesSource(string text) => IncomingSource switch
+    public bool MatchesSource(string text) => EffectiveSource switch
     {
         "Japanese" => ChatText.ContainsJapanese(text),
         "English" => !ChatText.ContainsJapanese(text) && text.Any(char.IsAsciiLetter),
@@ -47,8 +65,11 @@ public interface ITranslator
 public static class ChatText
 {
     public static bool ContainsJapanese(string text) =>
-        text.Any(c => c is >= '\u3040' and <= '\u30ff' or >= '\u3400' and <= '\u9fff'
-            or >= '\uff66' and <= '\uff9f');
+        // Exclude punctuation and standalone marks such as ・, ー, ゛ and ﾞ.
+        text.Any(c => c is >= '\u3041' and <= '\u3096' or >= '\u30a1' and <= '\u30fa'
+            or >= '\u3400' and <= '\u4dbf' or >= '\u4e00' and <= '\u9fff'
+            or >= '\uff66' and <= '\uff6f' or >= '\uff71' and <= '\uff9d'
+            or >= '\u31f0' and <= '\u31ff' or >= '\uf900' and <= '\ufaff');
 
     public static bool IsSafeOutgoing(string text) =>
         IsSafeLocal(text) && !text.TrimStart().StartsWith('/') &&

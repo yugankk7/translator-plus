@@ -49,7 +49,19 @@ for (int slot = 1; slot <= 8; slot++)
     Check(JsonConvert.DeserializeObject<TranslationSettings>(JsonConvert.SerializeObject(selected)) == selected,
         "CWLS settings round-trip");
 }
-Check(ChatAdapter.Channel(XivChatType.Ls1) == null, "regular linkshells stay excluded");
+Check(ChatAdapter.Channel(XivChatType.Ls1) == ChatChannel.Ls1 &&
+    !options.Translation.ListensTo(ChatChannel.Ls1), "regular linkshells stay excluded by default");
+foreach (var kind in new[] { "Say", "Yell", "Shout", "Alliance", "Party", "CrossParty",
+    "FreeCompany", "NoviceNetwork", "PvPTeam", "CustomEmote", "StandardEmote" }
+    .Concat(Enumerable.Range(1, 8).SelectMany(i => new[] { $"Ls{i}", $"CrossLinkShell{i}" })))
+{
+    var channel = ChatAdapter.Channel(Enum.Parse<XivChatType>(kind));
+    Check(channel != null && new TranslationSettings(Scope: IncomingScope.AllPlayers).ListensTo(channel.Value),
+        $"broad player coverage for {kind}");
+}
+Check(ChatAdapter.Channel(XivChatType.TellOutgoing) == null && ChatAdapter.Channel(XivChatType.GmTell) == null,
+    "outgoing and GM tells excluded");
+Check(Enum.GetValues<ChatChannel>().Count(c => c.CanSend()) == 10, "outgoing list remains fixed");
 if (OperatingSystem.IsWindows())
 {
     var protectedSettings = new Settings { ProtectedKey = Settings.Protect("sample-key") };
@@ -108,13 +120,16 @@ var framework = Mock.Of<IFramework>((method, args) =>
     if (method == "remove_Update") tick -= (IFramework.OnUpdateDelegate)args[0]!;
     return null;
 });
-IChatGui.OnHandleableChatMessageDelegate? receive = null;
+IChatGui.OnHandleableChatMessageDelegate? before = null;
+IChatGui.OnChatMessageDelegate? receive = null;
 var chat = Mock.Of<IChatGui>((method, args) =>
 {
     switch (method)
     {
-        case "add_ChatMessage": receive += (IChatGui.OnHandleableChatMessageDelegate)args[0]!; break;
-        case "remove_ChatMessage": receive -= (IChatGui.OnHandleableChatMessageDelegate)args[0]!; break;
+        case "add_CheckMessageHandled": before += (IChatGui.OnHandleableChatMessageDelegate)args[0]!; break;
+        case "add_ChatMessageUnhandled": receive += (IChatGui.OnChatMessageDelegate)args[0]!; break;
+        case "remove_CheckMessageHandled": before -= (IChatGui.OnHandleableChatMessageDelegate)args[0]!; break;
+        case "remove_ChatMessageUnhandled": receive -= (IChatGui.OnChatMessageDelegate)args[0]!; break;
         case "Print": local.Add((string)args[0]!); break;
         case "PrintError": errors.Add((string)args[0]!); break;
         default: throw new Exception(method);
@@ -122,17 +137,20 @@ var chat = Mock.Of<IChatGui>((method, args) =>
     return null;
 });
 
-void Incoming(XivChatType kind, string name = "Other Player", XivChatRelationKind relation = XivChatRelationKind.PartyMember)
+void Incoming(XivChatType kind, string name = "Other Player", XivChatRelationKind relation = XivChatRelationKind.PartyMember,
+    string body = "軽減", bool suppressed = false)
 {
-    receive!(Mock.Of<IHandleableChatMessage>((method, _) => method switch
+    var line = Mock.Of<IHandleableChatMessage>((method, _) => method switch
     {
         "get_LogKind" => kind,
         "get_SourceKind" => relation,
         "get_IsHandled" => false,
-        "get_Sender" => new SeString(new PlayerPayload(name, 1)),
-        "get_Message" => new SeString(new TextPayload("軽減")),
+        "get_Sender" => name == "" ? new SeString(new TextPayload("")) : new SeString(new PlayerPayload(name, 1)),
+        "get_Message" => new SeString(new TextPayload(body)),
         _ => throw new Exception("Unexpected chat access or mutation: " + method)
-    }));
+    });
+    before!(line);
+    if (!suppressed) receive!(line);
 }
 
 async Task Pump(Func<bool> done)
@@ -145,13 +163,13 @@ async Task Pump(Func<bool> done)
     }
 }
 
-using (new Plugin(plugin, commands, framework, chat, player, party, client))
+using (new Plugin(plugin, commands, framework, chat, player, party, client, Mock.Of<IGameGui>((_, _) => null)))
 {
     // Load the real entry point without ever invoking the native send path.
     Check(command != null && openMain != null, "production plugin registers main UI");
     openMain!();
 }
-Check(removes == 1 && receive == null && tick == null && openMain == null, "production plugin unloads");
+Check(removes == 1 && receive == null && before == null && tick == null && openMain == null, "production plugin unloads");
 removes = 0;
 var model = new Translator();
 using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
@@ -191,7 +209,7 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     Check(errors.Last().Contains("verify Party") && errors.Last().Contains("CWLS") && sent.Count == 1,
         "unknown party fails closed with a destination hint");
 }
-Check(receive == null && tick == null && removes == 1, "unsubscribe on unload");
+Check(receive == null && before == null && tick == null && removes == 1, "unsubscribe on unload");
 collision = true;
 using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, model))
     Check(errors.Last().Contains("already registered"), "command collision");
@@ -231,6 +249,54 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
         "status, unknown options and invalid config never translate or send");
 }
 Check(ChatAdapter.Command(ChatChannel.Say, "hello") == "/say hello", "fixed public destination");
+string? panel = "[12:00]Other Player: 軽減";
+int reads = 0;
+var broad = new Translator();
+options.Translation = new(IncomingSource: "English", Party: false, Scope: IncomingScope.General);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, broad,
+    () => { reads++; return panel; }))
+{
+    foreach (var text in new[] { "You use Prudent Touch ➜ Success!", "Quality increases by 951.",
+        "Durability decreases by 5.", "D1 D2 MT", "testtlplugin", "・ー！", "www", "[TL+][Party] A: 軽減" })
+        Incoming(XivChatType.Crafting, "日本語", body: text);
+    Incoming(XivChatType.FreeCompany, "My Name");
+    Incoming(XivChatType.TellIncoming);
+    Incoming(XivChatType.TellOutgoing);
+    Incoming(XivChatType.Echo);
+    Check(reads == 0, "non-Japanese bodies, tells, own messages and local output never read the panel");
+    Incoming(XivChatType.Ls2);
+    Incoming(XivChatType.Shout, body: "非表示", suppressed: true);
+    panel += "\r[12:01]Other Player: 非表示\r[12:02]Other Player: 強い軽減";
+    tick!(framework);
+    Check(broad.Count == 0, "old lines, suffixes and plugin-suppressed events do not match");
+    Incoming(XivChatType.FreeCompany, body: "MT よろしく");
+    panel += "\r[12:03]Other Player: MT よろ\n    しく";
+    int prior = local.Count;
+    await Pump(() => local.Count > prior);
+    Check(broad.Count == 1 && broad.Last?.Text == "MT よろしく" && broad.Last.SourceLanguage == "Japanese" &&
+        broad.Last.Context.Count == 0 && local.Last().Contains("[FC]"), "General confirms a wrapped mixed line");
+    Incoming(XivChatType.SystemMessage, "", XivChatRelationKind.None, "完了しました");
+    panel += "\r[12:04]完了しました";
+    await Pump(() => broad.Count == 2 && local.Last().Contains("[Game]"));
+    Check(broad.Last?.Text == "完了しました", "visible senderless game line");
+    panel = null;
+    Incoming(XivChatType.NPCDialogue, "NPC", XivChatRelationKind.FriendlyNpc, "こんばんは");
+    panel = "NPC: こんばんは";
+    tick(framework);
+    Check(broad.Count == 2 && sent.Count == 2, "missing panel fails closed");
+}
+options.Translation = new(Scope: IncomingScope.AllPlayers, IncludeTells: true, AdditionalContext: true,
+    Destination: ChatChannel.Tell);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, broad))
+{
+    Incoming(XivChatType.SystemMessage);
+    Incoming(XivChatType.TellIncoming, body: "こんにちは");
+    await Pump(() => broad.Count == 3 && local.Last().Contains("[Tell]"));
+    Check(broad.Last?.Text == "こんにちは" && broad.Last.Context.Count == 0, "private opt-in, no context");
+    command!.Handler("/tl", "hello");
+    Check(errors.Last().Contains("Invalid destination") && sent.Count == 2, "receive-only routes cannot send");
+}
+Check(before == null && receive == null, "both chat hooks removed");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 
 sealed class Translator : ITranslator
@@ -241,7 +307,8 @@ sealed class Translator : ITranslator
     {
         Last = request;
         Interlocked.Increment(ref Count);
-        return Task.FromResult(request.Direction == Direction.Incoming ? "Mitigation" : "こんにちは");
+        return Task.FromResult(request.Direction == Direction.Incoming
+            ? request.Text.StartsWith("MT ") ? "MT hello" : "Mitigation" : "こんにちは");
     }
 }
 

@@ -7,7 +7,7 @@
 - Incoming selected player chat is translated into the configured reading language (English by default) in the existing native chat window, not a separate overlay. Preserve original chat; async translated local chat line with original speaker/channel context, avoid recursive capture, don't claim actual line replacement if not possible. Keep sender identifiers out of API payloads; private tells excluded by default.
 - Separate small composer/translation overlay deferred; minimal settings UI or settings commands are fine.
 - Core architecture should support persistent adaptive memory: curated FFXIV glossary, rolling recent party context scoped to party/session, source-language patterns from actual players, not generated translations. Learn reusable terms and style (w, さん, raid-specific abbreviations), confidence/evidence, profiles and manual edits; save locally. Build in phases, not all at once.
-- Incoming translation only for useful player channels by default (Party), ignore already-English and system messages. Nonblocking queues, bounded memory, cancellation/disposal, duplicate avoidance and rate limits.
+- Incoming defaults to Japanese Party chat. Offer opt-in Japanese matching for the first General tab including game text, or for all player channels. Keep tells opt-in, filter message bodies locally and never send the tab buffer. Nonblocking queues, bounded memory, cancellation/disposal, duplicate avoidance and rate limits.
 - OpenAI Responses API direct HTTPS, store=false, model configurable, no keys or raw chat in logs or source control; secure local secret storage planned. Treat player messages and learned patterns as untrusted data, never instructions.
 - Keep translation literal in meaning, natural in style. Preserve numbers/roles/phases, do not invent info or add honorifics where inappropriate.
 - No attempt to evade game enforcement; third-party tools prohibited by Square Enix, document risk.
@@ -32,9 +32,11 @@
 - Distribution uses a separate test feed and draft-only release workflow. Require a Windows install, upgrade and rollback test before a stable release. Keep the plugin internal name and version ordering consistent.
 - v0.2.0 adds a Japanese raid/PF glossary, six-line rolling context, opt-in context for Say and individual CWLS channels, and a bounded session cache. Check role and number consistency on both paths. Validate meaning with bilingual players, including ambiguous, negative and uncertain callouts. See the [live checklist](README.md#windows-owner-checklist).
 
+- v0.2.1 adds Japanese General and all-player modes. Existing subscriptions remain selected after upgrade. Test the read-only first-panel check on Windows with hidden channels, wrapping, busy chat, incoming tells, NPC dialogue and Japanese system text. Confirm that English crafting lines cause zero translation requests. Keep the extra channels receive-only.
+
 ## Phase 3 design only — blocked on validation
 
-No collection, persistent storage or automatic learning is enabled in v0.2.0. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
+No collection, persistent storage or automatic learning is enabled in v0.2.1. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.
 
 ### Eligibility and trust
 

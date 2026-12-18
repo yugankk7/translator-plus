@@ -2,16 +2,33 @@ namespace TLPlus.Core;
 
 // Party and Say keep their existing persisted values. CWLS numbers are slots
 // in the character's game settings, independent of the currently active tab.
-public enum ChatChannel { Party = 0, Say = 1, Cwls1, Cwls2, Cwls3, Cwls4, Cwls5, Cwls6, Cwls7, Cwls8 }
+public enum ChatChannel
+{
+    Party = 0, Say = 1, Cwls1, Cwls2, Cwls3, Cwls4, Cwls5, Cwls6, Cwls7, Cwls8,
+    // Receive-only. Never add these to the command or destination picker.
+    Shout, Yell, Alliance, FreeCompany, NoviceNetwork, PvpTeam,
+    Ls1, Ls2, Ls3, Ls4, Ls5, Ls6, Ls7, Ls8, Emote, Tell, Npc, Game
+}
 
 public static class ChatChannels
 {
+    public static bool CanSend(this ChatChannel channel) =>
+        channel is ChatChannel.Party or ChatChannel.Say || channel.CwlsSlot() != null;
+
     public static int? CwlsSlot(this ChatChannel channel) =>
         channel is >= ChatChannel.Cwls1 and <= ChatChannel.Cwls8
             ? channel - ChatChannel.Cwls1 + 1 : null;
 
     public static string Label(this ChatChannel channel) =>
-        channel.CwlsSlot() is int slot ? $"CWLS {slot}" : channel.ToString();
+        channel switch
+        {
+            >= ChatChannel.Ls1 and <= ChatChannel.Ls8 => $"LS {channel - ChatChannel.Ls1 + 1}",
+            ChatChannel.FreeCompany => "FC",
+            ChatChannel.NoviceNetwork => "Novice Network",
+            ChatChannel.PvpTeam => "PvP Team",
+            ChatChannel.Npc => "NPC",
+            _ => channel.CwlsSlot() is int slot ? $"CWLS {slot}" : channel.ToString()
+        };
 }
 
 // All port calls occur on the framework thread, after the adapter checks the session.
@@ -57,7 +74,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         recent.Enqueue((channel, speaker, text, now));
 
         incoming.Enqueue(new(channel, speaker, new(Direction.Incoming, text, settings.ReadLanguage,
-            memory.Snapshot(channel, now), RaidLanguage.Glossary, settings.IncomingSource), now));
+            memory.Snapshot(channel, now), RaidLanguage.Glossary, settings.EffectiveSource), now));
         memory.RememberIncoming(channel, text, now);
         return true;
     }
@@ -69,7 +86,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (disposed) return;
         if (HasOutgoing)
             chat.ShowError("Another /tl is pending. This command was skipped.");
-        else if (!ChatText.IsSafeOutgoing(text) || !Enum.IsDefined(settings.Destination))
+        else if (!ChatText.IsSafeOutgoing(text) || !settings.Destination.CanSend())
             chat.ShowError("Use /tl followed by a single plain message (450 UTF-8 bytes maximum).");
         else
         {

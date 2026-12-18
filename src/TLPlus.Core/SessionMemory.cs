@@ -32,7 +32,8 @@ internal sealed class SessionMemory(TimeProvider clock, TranslationSettings sett
 
     public void RememberIncoming(ChatChannel channel, string text, long now)
     {
-        if (channel != ChatChannel.Party && !settings.AdditionalContext) return;
+        // Broader input coverage does not broaden the user's context permission.
+        if (!channel.CanSend() || (channel != ChatChannel.Party && !settings.AdditionalContext)) return;
         if (!context.TryGetValue(channel, out var lines)) context[channel] = lines = new();
         if (lines.Count == 6) lines.Dequeue();
         lines.Enqueue((now, text));
