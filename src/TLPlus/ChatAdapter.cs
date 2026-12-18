@@ -20,6 +20,34 @@ internal static class ChatAdapter
         XivChatType.CrossLinkShell6 => ChatChannel.Cwls6,
         XivChatType.CrossLinkShell7 => ChatChannel.Cwls7,
         XivChatType.CrossLinkShell8 => ChatChannel.Cwls8,
+        XivChatType.Shout => ChatChannel.Shout,
+        XivChatType.Yell => ChatChannel.Yell,
+        XivChatType.Alliance => ChatChannel.Alliance,
+        XivChatType.FreeCompany => ChatChannel.FreeCompany,
+        XivChatType.NoviceNetwork => ChatChannel.NoviceNetwork,
+        XivChatType.PvPTeam => ChatChannel.PvpTeam,
+        XivChatType.Ls1 => ChatChannel.Ls1,
+        XivChatType.Ls2 => ChatChannel.Ls2,
+        XivChatType.Ls3 => ChatChannel.Ls3,
+        XivChatType.Ls4 => ChatChannel.Ls4,
+        XivChatType.Ls5 => ChatChannel.Ls5,
+        XivChatType.Ls6 => ChatChannel.Ls6,
+        XivChatType.Ls7 => ChatChannel.Ls7,
+        XivChatType.Ls8 => ChatChannel.Ls8,
+        XivChatType.CustomEmote or XivChatType.StandardEmote => ChatChannel.Emote,
+        XivChatType.TellIncoming => ChatChannel.Tell,
+        XivChatType.NPCDialogue or XivChatType.NPCDialogueAnnouncements => ChatChannel.Npc,
+        XivChatType.Urgent or XivChatType.Notice or XivChatType.Damage or XivChatType.Miss or
+        XivChatType.Action or XivChatType.Item or XivChatType.Healing or XivChatType.GainBuff or
+        XivChatType.GainDebuff or XivChatType.LoseBuff or XivChatType.LoseDebuff or
+        XivChatType.GlamourNotifications or XivChatType.Alarm or XivChatType.SystemMessage or
+        XivChatType.SystemError or XivChatType.GatheringSystemMessage or XivChatType.ErrorMessage or
+        XivChatType.LootNotice or XivChatType.Progress or XivChatType.LootRoll or XivChatType.Crafting or
+        XivChatType.Gathering or XivChatType.FreeCompanyAnnouncement or XivChatType.FreeCompanyLoginLogout or
+        XivChatType.RetainerSale or XivChatType.PeriodicRecruitmentNotification or XivChatType.Sign or
+        XivChatType.RandomNumber or XivChatType.NoviceNetworkSystem or XivChatType.Orchestrion or
+        XivChatType.PvpTeamAnnouncement or XivChatType.PvpTeamLoginLogout or XivChatType.MessageBook
+            => ChatChannel.Game,
         _ => null
     };
 

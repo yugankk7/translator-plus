@@ -25,20 +25,27 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     private readonly bool registered;
     private readonly Action<string> send;
     private readonly ITranslator? translatorOverride;
+    private readonly GeneralTab general;
+    private readonly Func<ChatSelection?> readSelection;
+    private ChatSelection? pendingSelection;
     private Settings settings;
     private GameSession? session;
     private TranslationEngine? engine;
 
     public Plugin(IDalamudPluginInterface plugin, ICommandManager commands, IFramework framework,
-        IChatGui chat, IPlayerState player, IPartyList party, IClientState client)
-        : this(plugin, commands, framework, chat, player, party, client, ECommons.Automation.Chat.SendMessage, null)
+        IChatGui chat, IPlayerState player, IPartyList party, IClientState client, IGameGui gameGui)
+        : this(plugin, commands, framework, chat, player, party, client, ECommons.Automation.Chat.SendMessage, null,
+            () => GeneralTab.Read(gameGui), ChatSelection.Read)
     {
     }
 
     internal Plugin(IDalamudPluginInterface plugin, ICommandManager commands, IFramework framework,
         IChatGui chat, IPlayerState player, IPartyList party, IClientState client,
-        Action<string> send, ITranslator? translatorOverride)
+        Action<string> send, ITranslator? translatorOverride, Func<string?>? readGeneral = null,
+        Func<ChatSelection?>? readSelection = null)
     {
+        this.readSelection = readSelection ?? (() => null);
+        general = new GeneralTab(readGeneral ?? (() => null));
         this.send = send;
         this.translatorOverride = translatorOverride;
         this.plugin = plugin;
@@ -52,14 +59,15 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         window = new SettingsWindow(Save);
         registered = commands.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Translate and send to the configured destination (default Party). Use /tl alone for settings."
+            HelpMessage = "Translate and send to the selected Party, Say (public) or CWLS channel. /tl --where checks the selection. /tl opens settings."
         });
         if (!registered) Error("/tl is already registered. Outgoing translation is unavailable.");
         plugin.UiBuilder.OpenMainUi += OpenSettings;
         plugin.UiBuilder.OpenConfigUi += OpenSettings;
         plugin.UiBuilder.Draw += window.Draw;
         framework.Update += Update;
-        chat.ChatMessage += OnChat;
+        chat.CheckMessageHandled += BeforeChat;
+        chat.ChatMessageUnhandled += OnChat;
     }
 
     private void OpenSettings() => window.Open(settings);
@@ -75,7 +83,9 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     {
         var pending = engine?.HasOutgoing == true;
         engine?.Dispose();
+        general.Clear();
         engine = null;
+        pendingSelection = null;
         session = null;
         if (pending) Error("Session or settings changed. Pending /tl cancelled.");
     }
@@ -83,7 +93,16 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     private void Update(IFramework _)
     {
         if (session?.Current() == false) Reset();
-        engine?.Tick();
+        if (engine == null) return;
+        if (engine.HasOutgoing && (pendingSelection == null || CurrentSelection() != pendingSelection))
+        {
+            engine.CancelOutgoing();
+            pendingSelection = null;
+            Error("Chat channel changed or unavailable. Pending /tl cancelled. Nothing was sent.");
+        }
+        general.Tick(engine);
+        engine.Tick();
+        if (!engine.HasOutgoing) pendingSelection = null;
     }
 
     private bool PlayerReady => framework.IsInFrameworkUpdateThread && client.IsLoggedIn &&
@@ -109,34 +128,79 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
             OpenSettings();
             return;
         }
-        if (!settings.Enabled || settings.ProtectedKey == null)
+        arguments = arguments.TrimStart();
+        bool preview = arguments.TrimEnd().Equals("--where", StringComparison.OrdinalIgnoreCase);
+        if (!preview && arguments.StartsWith("--", StringComparison.Ordinal))
+            Error("Unknown option. Use /tl --where or /tl for settings. Nothing was sent.");
+        else if (!preview && (!settings.Enabled || settings.ProtectedKey == null))
             Error("Configure an OpenAI key and enable TL+ with /tl first.");
-        else if (!PlayerReady)
-            Error("Player session unavailable. Try /tl again when your character is ready.");
-        else if (!Ready(settings.Translation.Destination))
-            Error("Cannot verify Party. Join a party or use /tl to select a CWLS slot or Say.");
-        else
-            engine!.Outgoing(arguments);
+        else if (CurrentSelection() is not { } selection)
+            Error("Cannot read the FFXIV chat channel. Nothing was sent.");
+        else if (selection.Resolve(out var reason) is not { } channel)
+            Error($"{reason} Nothing was sent.");
+        else if (preview)
+        {
+            if (channel == ChatChannel.Party && !new GameSession(client, player, party).HasParty)
+                Error("Party selected. Cannot verify Party membership. Nothing was sent.");
+            else
+                chat.Print($"[TL+] /tl → {channel.Label()}" +
+                    (channel == ChatChannel.Say ? " (public to nearby players)" : ""));
+        }
+        else if (!Ready(channel))
+            Error("Cannot verify Party. Join a party or select a CWLS slot or Say (public) in FFXIV.");
+        else if (engine!.Outgoing(channel, arguments))
+            pendingSelection = selection;
     }
 
-    private void OnChat(IHandleableChatMessage line)
+    private ChatSelection? CurrentSelection()
     {
-        if (!settings.Enabled || settings.ProtectedKey == null ||
-            ChatAdapter.Channel(line.LogKind) is not { } channel || !settings.Translation.ListensTo(channel) ||
-            !PlayerReady || !Ready(channel)) return;
-        var speaker = ChatAdapter.OtherPlayer(line, player.CharacterName);
-        if (speaker != null)
-            engine!.Incoming(channel, speaker, line.Message.TextValue);
+        if (!PlayerReady) return null;
+        try { return readSelection(); }
+        catch (Exception) { return null; }
     }
 
-    void IChatPort.ShowLocal(ChatChannel channel, string speaker, string translation) =>
-        chat.Print($"[TL+][{channel.Label()}] {speaker}: {translation}");
+    private void BeforeChat(IHandleableChatMessage line)
+    {
+        if (settings.Translation.Scope == IncomingScope.General) Receive(line, before: true);
+    }
+
+    private void OnChat(IChatMessage line) => Receive(line, before: false);
+
+    private void Receive(IChatMessage line, bool before)
+    {
+        var options = settings.Translation;
+        if (!settings.Enabled || settings.ProtectedKey == null || line.IsHandled ||
+            ChatAdapter.Channel(line.LogKind) is not { } channel || !options.ListensTo(channel) ||
+            !PlayerReady) return;
+
+        string text = line.Message.TextValue;
+        if (text.Length > 1000 || !options.MatchesSource(text) || !ChatText.IsSafeLocal(text) ||
+            text.Contains("[TL+]", StringComparison.Ordinal) || text.StartsWith("[CT]", StringComparison.Ordinal))
+            return;
+
+        var speaker = channel is ChatChannel.Game or ChatChannel.Npc ? line.Sender.TextValue
+            : ChatAdapter.OtherPlayer(line, player.CharacterName);
+        if (speaker == null || speaker.Contains("[TL+]", StringComparison.Ordinal) ||
+            speaker.Contains("[CT]", StringComparison.Ordinal) || !Ready(channel)) return;
+        if (string.IsNullOrWhiteSpace(speaker)) speaker = channel.Label();
+        if (before) general.Before(channel, speaker, text);
+        else if (options.Scope == IncomingScope.General) general.After(channel, speaker, text);
+        else engine!.Incoming(channel, speaker, text);
+    }
+
+    void IChatPort.ShowLocal(ChatChannel channel, string speaker, string translation)
+    {
+        string prefix = speaker == channel.Label() ? "" : speaker + ": ";
+        chat.Print($"[TL+][{channel.Label()}] {prefix}{translation}");
+    }
 
     void IChatPort.SendExplicit(ChatChannel destination, string translation)
     {
-        if (!registered || !settings.Enabled || destination != settings.Translation.Destination ||
+        if (!registered || !settings.Enabled || !destination.CanSend() ||
             !framework.IsInFrameworkUpdateThread || session?.Current() != true ||
-            (destination == ChatChannel.Party && !session.HasParty))
+            (destination == ChatChannel.Party && !session.HasParty) ||
+            pendingSelection is not { } original || original.Resolve(out _) != destination ||
+            CurrentSelection() != original)
         {
             Error("Destination changed. Nothing was sent.");
             return;
@@ -149,7 +213,9 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
 
     public void Dispose()
     {
-        chat.ChatMessage -= OnChat;
+        chat.CheckMessageHandled -= BeforeChat;
+        chat.ChatMessageUnhandled -= OnChat;
+        general.Clear();
         framework.Update -= Update;
         plugin.UiBuilder.Draw -= window.Draw;
         plugin.UiBuilder.OpenMainUi -= OpenSettings;

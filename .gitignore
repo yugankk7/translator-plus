@@ -4,3 +4,5 @@ obj/
 .env
 *.user
 *.pfx
+/dist/
+__pycache__/

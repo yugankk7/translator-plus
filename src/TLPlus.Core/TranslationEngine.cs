@@ -2,16 +2,33 @@ namespace TLPlus.Core;
 
 // Party and Say keep their existing persisted values. CWLS numbers are slots
 // in the character's game settings, independent of the currently active tab.
-public enum ChatChannel { Party = 0, Say = 1, Cwls1, Cwls2, Cwls3, Cwls4, Cwls5, Cwls6, Cwls7, Cwls8 }
+public enum ChatChannel
+{
+    Party = 0, Say = 1, Cwls1, Cwls2, Cwls3, Cwls4, Cwls5, Cwls6, Cwls7, Cwls8,
+    // Receive-only. Never add these to the outgoing command list.
+    Shout, Yell, Alliance, FreeCompany, NoviceNetwork, PvpTeam,
+    Ls1, Ls2, Ls3, Ls4, Ls5, Ls6, Ls7, Ls8, Emote, Tell, Npc, Game
+}
 
 public static class ChatChannels
 {
+    public static bool CanSend(this ChatChannel channel) =>
+        channel is ChatChannel.Party or ChatChannel.Say || channel.CwlsSlot() != null;
+
     public static int? CwlsSlot(this ChatChannel channel) =>
         channel is >= ChatChannel.Cwls1 and <= ChatChannel.Cwls8
             ? channel - ChatChannel.Cwls1 + 1 : null;
 
     public static string Label(this ChatChannel channel) =>
-        channel.CwlsSlot() is int slot ? $"CWLS {slot}" : channel.ToString();
+        channel switch
+        {
+            >= ChatChannel.Ls1 and <= ChatChannel.Ls8 => $"LS {channel - ChatChannel.Ls1 + 1}",
+            ChatChannel.FreeCompany => "FC",
+            ChatChannel.NoviceNetwork => "Novice Network",
+            ChatChannel.PvpTeam => "PvP Team",
+            ChatChannel.Npc => "NPC",
+            _ => channel.CwlsSlot() is int slot ? $"CWLS {slot}" : channel.ToString()
+        };
 }
 
 // All port calls occur on the framework thread, after the adapter checks the session.
@@ -27,24 +44,19 @@ public interface IChatPort
 public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     TranslationSettings settings, TimeProvider clock) : IDisposable
 {
-    private static readonly string[] Glossary =
-    [
-        "軽減 = mitigation", "暗黒 = Dark Knight / DRK", "飯 = raid food",
-        "1飯 = a food buff duration", "ギブ = vote abandon", "消化 = weekly reclears",
-        "練習 = practice/prog", "安定 = consistent", "傭兵 = mercenary",
-        "w / www = casual laughter", "お疲れ様でした = polite end-of-session thanks"
-    ];
-
+    private readonly SessionMemory memory = new(clock, settings);
     private sealed record Job(ChatChannel Channel, string? Speaker, TranslationRequest Request, long Created);
     private readonly Queue<Job> incoming = new();
-    private readonly Queue<string> partyContext = new();
     private readonly Queue<(ChatChannel Channel, string Speaker, string Text, long Time)> recent = new();
     private readonly CancellationTokenSource stop = new();
+    private CancellationTokenSource? outgoingStop;
     private Job? outgoing;
     private Job? active;
-    private Task<string?>? work;
+    private sealed record Outcome(string? Text, string? Error, bool Reused = false);
+    private Task<Outcome>? work;
     private long? lastStart;
     private long? lastError;
+    private long lastPrune = clock.GetTimestamp();
     private bool disposed;
 
     public bool HasOutgoing => outgoing != null || active?.Request.Direction == Direction.Outgoing;
@@ -57,50 +69,78 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
             return false;
 
         var now = clock.GetTimestamp();
-        while (recent.TryPeek(out var entry) && clock.GetElapsedTime(entry.Time, now).TotalSeconds >= 5)
-            recent.Dequeue();
+        TrimDuplicates(now);
         if (recent.Any(x => x.Channel == channel && x.Speaker == speaker && x.Text == text)) return false;
         if (recent.Count == 32) recent.Dequeue();
         recent.Enqueue((channel, speaker, text, now));
 
+        var terms = RaidLanguage.RelevantTerms(text);
+        var source = settings.EffectiveSource;
+        var context = JapaneseChat.NeedsContext(source, text, terms) ? memory.Snapshot(channel, now) : [];
         incoming.Enqueue(new(channel, speaker, new(Direction.Incoming, text, settings.ReadLanguage,
-            Context(channel), Glossary, settings.IncomingSource), now));
-        if (channel == ChatChannel.Party)
-        {
-            if (partyContext.Count == 6) partyContext.Dequeue();
-            partyContext.Enqueue(text);
-        }
+            context, terms, source), now));
+        memory.RememberIncoming(channel, text, now);
         return true;
     }
 
     // Only the /tl handler may enqueue an outgoing job. Reserve a priority slot
     // so a burst of incoming messages cannot displace or duplicate a command.
-    public void Outgoing(string text)
+    public bool Outgoing(ChatChannel destination, string text)
     {
-        if (disposed) return;
+        if (disposed) return false;
         if (HasOutgoing)
             chat.ShowError("Another /tl is pending. This command was skipped.");
-        else if (!ChatText.IsSafeOutgoing(text) || !Enum.IsDefined(settings.Destination))
+        else if (!destination.CanSend())
+            chat.ShowError("Unsupported chat channel. Nothing was sent.");
+        else if (!ChatText.IsSafeOutgoing(text))
             chat.ShowError("Use /tl followed by a single plain message (450 UTF-8 bytes maximum).");
         else
-            outgoing = new(settings.Destination, null, new(Direction.Outgoing, text, settings.WriteLanguage,
-                Context(settings.Destination), Glossary, "auto"), clock.GetTimestamp());
+        {
+            var now = clock.GetTimestamp();
+            outgoing = new(destination, null, new(Direction.Outgoing, text, settings.WriteLanguage,
+                memory.Snapshot(destination, now), RaidLanguage.RelevantTerms(text)), now);
+            return true;
+        }
+        return false;
     }
 
-    private string[] Context(ChatChannel channel) => channel == ChatChannel.Party ? partyContext.ToArray() : [];
+    public void CancelOutgoing()
+    {
+        outgoing = null;
+        if (active?.Request.Direction != Direction.Outgoing) return;
+        // Drain the worker as usual, even if the translator ignores cancellation.
+        // Detach its job first so a late result cannot be cached or delivered.
+        active = null;
+        outgoingStop?.Cancel();
+    }
+
+    private void TrimDuplicates(long now)
+    {
+        while (recent.TryPeek(out var entry) && clock.GetElapsedTime(entry.Time, now).TotalSeconds >= 5)
+            recent.Dequeue();
+    }
 
     public void Tick()
     {
-        if (disposed || work is { IsCompleted: false }) return;
+        if (disposed) return;
+        if (clock.GetElapsedTime(lastPrune).TotalSeconds >= 5)
+        {
+            lastPrune = clock.GetTimestamp();
+            TrimDuplicates(lastPrune);
+            memory.Prune(lastPrune);
+        }
+        if (work is { IsCompleted: false }) return;
         if (work != null)
         {
-            var job = active!;
+            var job = active;
             var result = work.GetAwaiter().GetResult();
             // Consume the result before any game call. A failed send may already
             // have reached the server and must never be retried.
             active = null;
             work = null;
-            Deliver(job, result);
+            outgoingStop?.Dispose();
+            outgoingStop = null;
+            if (job != null) Deliver(job, result);
             return;
         }
 
@@ -116,46 +156,77 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
             return;
         }
 
+        if (JapaneseChat.LocalEnglish(next.Request) is string local)
+        {
+            Deliver(next, new Outcome(local, null, Reused: true));
+            return;
+        }
         lastStart = clock.GetTimestamp();
+        if (memory.Find(next.Channel, next.Request) is string cached)
+        {
+            Deliver(next, new Outcome(cached, null, Reused: true));
+            return;
+        }
         active = next;
         var request = next.Request;
-        var token = stop.Token;
+        if (request.Direction == Direction.Outgoing)
+            outgoingStop = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+        var token = outgoingStop?.Token ?? stop.Token;
         work = Task.Run(async () =>
         {
             try
             {
                 token.ThrowIfCancellationRequested();
-                return await translator.TranslateAsync(request, token).ConfigureAwait(false);
+                return new Outcome(await translator.TranslateAsync(request, token).ConfigureAwait(false), null);
             }
-            catch (Exception) { return null; } // Never log API errors, credentials or chat.
+            catch (Exception error) { return new Outcome(null, TranslationFailure.Describe(error)); }
         });
     }
 
     private bool Expired(Job job) => clock.GetElapsedTime(job.Created).TotalSeconds >= 30;
 
-    private void Deliver(Job job, string? result)
+    private static string? Validate(Job job, string? result)
     {
-        if (job.Request.Direction == Direction.Incoming)
+        bool sending = job.Request.Direction == Direction.Outgoing;
+        if (result == null || !(sending ? ChatText.IsSafeOutgoing(result) : ChatText.IsSafeLocal(result)))
+            return "Unsafe, empty or oversized translation.";
+        if (sending && job.Request.TargetLanguage.Equals("Japanese", StringComparison.OrdinalIgnoreCase) &&
+            !ChatText.ContainsJapanese(result))
+            return "No Japanese script in the translation.";
+        // A short callout should never expand into a paragraph of invented instructions.
+        int length = job.Request.Text.Trim().Length;
+        if (length <= 12 && result.Trim().Length > 24 + 6 * length)
+            return "Translation is unusually long for this message.";
+        if (!RaidLanguage.PreservesAssignments(job.Request.Text, result))
+            return "Numbers or roles changed.";
+        return null;
+    }
+
+    private void Deliver(Job job, Outcome outcome)
+    {
+        var incomingJob = job.Request.Direction == Direction.Incoming;
+        var expired = Expired(job);
+        if (expired && incomingJob) return;
+        var result = outcome.Text;
+        var reason = expired ? "Translation expired." : outcome.Error ?? Validate(job, result);
+        if (reason != null || result == null)
         {
-            if (Expired(job)) return;
-            if (result != null && ChatText.IsSafeLocal(result))
-                chat.ShowLocal(job.Channel, job.Speaker!, result);
+            if (!incomingJob)
+                chat.ShowError($"/tl to {job.Channel.Label()}: {reason} Nothing was sent.");
             else if (lastError == null || clock.GetElapsedTime(lastError.Value).TotalSeconds >= 30)
             {
                 lastError = clock.GetTimestamp();
-                chat.ShowError("Incoming translation failed. Check your key, model and connection.");
+                chat.ShowError($"Incoming {job.Channel.Label()}: {reason}");
             }
             return;
         }
 
-        if (Expired(job) || result == null || !ChatText.IsSafeOutgoing(result) ||
-            (job.Request.TargetLanguage.Equals("Japanese", StringComparison.OrdinalIgnoreCase) &&
-             !ChatText.ContainsJapanese(result)))
+        if (!outcome.Reused) memory.Store(job.Channel, job.Request, result);
+        if (incomingJob)
         {
-            chat.ShowError("Translation failed, expired or was unsafe. Nothing was sent.");
+            chat.ShowLocal(job.Channel, job.Speaker!, result);
             return;
         }
-
         try { chat.SendExplicit(job.Channel, result); }
         catch (Exception) { chat.ShowError("Chat submission failed or is uncertain. Check chat. No retry."); }
     }
@@ -165,10 +236,11 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (disposed) return;
         disposed = true;
         stop.Cancel();
+        outgoingStop?.Dispose();
         stop.Dispose();
         incoming.Clear();
         recent.Clear();
-        partyContext.Clear();
+        memory.Clear();
         active = outgoing = null;
         work = null;
     }
