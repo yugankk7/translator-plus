@@ -12,6 +12,14 @@ internal static class ChatAdapter
     {
         XivChatType.Party or XivChatType.CrossParty => ChatChannel.Party,
         XivChatType.Say => ChatChannel.Say,
+        XivChatType.CrossLinkShell1 => ChatChannel.Cwls1,
+        XivChatType.CrossLinkShell2 => ChatChannel.Cwls2,
+        XivChatType.CrossLinkShell3 => ChatChannel.Cwls3,
+        XivChatType.CrossLinkShell4 => ChatChannel.Cwls4,
+        XivChatType.CrossLinkShell5 => ChatChannel.Cwls5,
+        XivChatType.CrossLinkShell6 => ChatChannel.Cwls6,
+        XivChatType.CrossLinkShell7 => ChatChannel.Cwls7,
+        XivChatType.CrossLinkShell8 => ChatChannel.Cwls8,
         _ => null
     };
 
@@ -37,6 +45,7 @@ internal static class ChatAdapter
         {
             ChatChannel.Party => "/party " + text,
             ChatChannel.Say => "/say " + text,
+            _ when destination.CwlsSlot() is int slot => $"/cwlinkshell{slot} {text}",
             _ => throw new ArgumentOutOfRangeException(nameof(destination))
         };
     }

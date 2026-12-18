@@ -15,13 +15,14 @@ public sealed record TranslationSettings(
     string IncomingSource = "Japanese",
     bool Party = true,
     bool Say = false,
-    ChatChannel Destination = ChatChannel.Party)
+    ChatChannel Destination = ChatChannel.Party,
+    byte IncomingCwls = 0)
 {
     public bool ListensTo(ChatChannel channel) => channel switch
     {
         ChatChannel.Party => Party,
         ChatChannel.Say => Say,
-        _ => false
+        _ => channel.CwlsSlot() is int slot && (IncomingCwls & (1 << (slot - 1))) != 0
     };
 
     public bool MatchesSource(string text) => IncomingSource switch
