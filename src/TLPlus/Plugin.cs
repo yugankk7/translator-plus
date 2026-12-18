@@ -14,7 +14,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     private readonly IFramework framework;
     private readonly IChatGui chat;
     private readonly IPlayerState player;
-    private readonly IPartyList party;
+    private readonly Func<PartyRoster> readParty;
     private readonly IClientState client;
     private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false })
     {
@@ -33,16 +33,17 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     private TranslationEngine? engine;
 
     public Plugin(IDalamudPluginInterface plugin, ICommandManager commands, IFramework framework,
-        IChatGui chat, IPlayerState player, IPartyList party, IClientState client, IGameGui gameGui)
+        IChatGui chat, IPlayerState player, IPartyList party, IClientState client, IGameGui gameGui,
+        ICondition conditions)
         : this(plugin, commands, framework, chat, player, party, client, ECommons.Automation.Chat.SendMessage, null,
-            () => GeneralTab.Read(gameGui), ChatSelection.Read)
+            () => GeneralTab.Read(gameGui), ChatSelection.Read, () => PartyRoster.Read(party, conditions))
     {
     }
 
     internal Plugin(IDalamudPluginInterface plugin, ICommandManager commands, IFramework framework,
         IChatGui chat, IPlayerState player, IPartyList party, IClientState client,
         Action<string> send, ITranslator? translatorOverride, Func<string?>? readGeneral = null,
-        Func<ChatSelection?>? readSelection = null)
+        Func<ChatSelection?>? readSelection = null, Func<PartyRoster>? readParty = null)
     {
         this.readSelection = readSelection ?? (() => null);
         general = new GeneralTab(readGeneral ?? (() => null));
@@ -53,7 +54,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         this.framework = framework;
         this.chat = chat;
         this.player = player;
-        this.party = party;
+        this.readParty = readParty ?? (() => PartyRoster.Regular(party));
         this.client = client;
         settings = plugin.GetPluginConfig() as Settings ?? new Settings();
         window = new SettingsWindow(Save);
@@ -108,17 +109,17 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     private bool PlayerReady => framework.IsInFrameworkUpdateThread && client.IsLoggedIn &&
         player.IsLoaded && player.ContentId != 0;
 
-    private bool Ready(ChatChannel channel)
+    private string? Prepare(ChatChannel channel)
     {
         if (session?.Current() == false) Reset();
-        session ??= new GameSession(client, player, party);
-        if (channel == ChatChannel.Party && !session.HasParty) return false;
+        session ??= new GameSession(client, player, readParty);
+        if (channel == ChatChannel.Party && session.PartyError is { } error) return error;
         if (engine == null)
         {
             var translator = translatorOverride ?? new OpenAiTranslator(http, settings.ReadKey, settings.Translation.Model);
             engine = new TranslationEngine(translator, this, settings.Translation, TimeProvider.System);
         }
-        return true;
+        return null;
     }
 
     private void OnCommand(string command, string arguments)
@@ -140,14 +141,14 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
             Error($"{reason} Nothing was sent.");
         else if (preview)
         {
-            if (channel == ChatChannel.Party && !new GameSession(client, player, party).HasParty)
-                Error("Party selected. Cannot verify Party membership. Nothing was sent.");
+            if (channel == ChatChannel.Party && readParty().Error(player.ContentId) is { } problem)
+                Error(problem);
             else
                 chat.Print($"[TL+] /tl → {channel.Label()}" +
                     (channel == ChatChannel.Say ? " (public to nearby players)" : ""));
         }
-        else if (!Ready(channel))
-            Error("Cannot verify Party. Join a party or select a CWLS slot or Say (public) in FFXIV.");
+        else if (Prepare(channel) is { } error)
+            Error(error);
         else if (engine!.Outgoing(channel, arguments))
             pendingSelection = selection;
     }
@@ -181,7 +182,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         var speaker = channel is ChatChannel.Game or ChatChannel.Npc ? line.Sender.TextValue
             : ChatAdapter.OtherPlayer(line, player.CharacterName);
         if (speaker == null || speaker.Contains("[TL+]", StringComparison.Ordinal) ||
-            speaker.Contains("[CT]", StringComparison.Ordinal) || !Ready(channel)) return;
+            speaker.Contains("[CT]", StringComparison.Ordinal) || Prepare(channel) != null) return;
         if (string.IsNullOrWhiteSpace(speaker)) speaker = channel.Label();
         if (before) general.Before(channel, speaker, text);
         else if (options.Scope == IncomingScope.General) general.After(channel, speaker, text);
@@ -198,7 +199,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     {
         if (!registered || !settings.Enabled || !destination.CanSend() ||
             !framework.IsInFrameworkUpdateThread || session?.Current() != true ||
-            (destination == ChatChannel.Party && !session.HasParty) ||
+            (destination == ChatChannel.Party && session.PartyError != null) ||
             pendingSelection is not { } original || original.Resolve(out _) != destination ||
             CurrentSelection() != original)
         {

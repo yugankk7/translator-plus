@@ -8,6 +8,7 @@ using Dalamud.Game.Text.SeStringHandling.Payloads;
 using Dalamud.Interface;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.UI.Info;
 using Lumina.Text.ReadOnly;
 using Newtonsoft.Json;
 using TLPlus;
@@ -200,7 +201,8 @@ async Task Pump(Func<bool> done)
     }
 }
 
-using (new Plugin(plugin, commands, framework, chat, player, party, client, Mock.Of<IGameGui>((_, _) => null)))
+using (new Plugin(plugin, commands, framework, chat, player, party, client, Mock.Of<IGameGui>((_, _) => null),
+    Mock.Of<ICondition>((_, _) => false)))
 {
     // Load the real entry point without ever invoking the native send path.
     Check(command != null && openMain != null, "production plugin registers main UI");
@@ -244,8 +246,8 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     Check(errors.Count == 2 && sent.Count == 1, "party ID changed");
     partyId = 0;
     command.Handler("/tl", "no party");
-    Check(errors.Last().Contains("verify Party") && errors.Last().Contains("CWLS") && sent.Count == 1,
-        "unknown party fails closed with a destination hint");
+    Check(errors.Last().Contains("verify Party ID") && errors.Last().Contains("Nothing was sent") && sent.Count == 1,
+        "unknown regular party fails closed with a verification hint");
 }
 Check(receive == null && before == null && tick == null && removes == 1, "unsubscribe on unload");
 collision = true;
@@ -445,6 +447,70 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, rout
         Check(errors.Last().Contains("Nothing was sent") && routeModel.Count == 1 && routed.Count == 1,
             "temporary state blocks translation and delivery");
     }
+}
+// Party Finder outside a duty can leave IPartyList empty. Populate only the API 15
+// cross-world structure and keep a different alliance group at index zero.
+var pf = new InfoProxyCrossRealm { GroupCount = 2, LocalPlayerGroupIndex = 1 };
+pf.CrossRealmGroups[0].GroupMemberCount = 2;
+pf.CrossRealmGroups[0].GroupMembers[0].ContentId = 7;
+pf.CrossRealmGroups[0].GroupMembers[1].ContentId = 8;
+pf.CrossRealmGroups[1].GroupMemberCount = 2;
+pf.CrossRealmGroups[1].GroupMembers[0].ContentId = 2;
+pf.CrossRealmGroups[1].GroupMembers[1].ContentId = 1;
+bool crossWorld = true;
+PartyRoster ReadRoster() => crossWorld ? PartyRoster.CrossWorld(ref pf, party.PartyId) : PartyRoster.Regular(party);
+Check(party.Length == 0 && party.PartyId == 0 && ReadRoster().Error(1) == null, "PF without a regular roster");
+var partyModel = new Translator();
+var partySends = new List<string>();
+options.Translation = new(Scope: IncomingScope.General);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, partySends.Add, partyModel,
+    readSelection: () => new ChatSelection(2, 2, -2), readParty: ReadRoster))
+{
+    int prior = local.Count;
+    command!.Handler("/tl", "--where");
+    Check(local.Count == prior + 1 && local.Last() == "[TL+] /tl → Party" && partyModel.Count == 0,
+        "PF preview is local and ignores the incoming General setting");
+    command.Handler("/tl", "hello");
+    await Pump(() => partySends.Count == 1);
+    Check(partySends.Single() == "/party こんにちは", "PF sends to Party exactly once");
+
+    partyModel.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    command.Handler("/tl", "pending");
+    await Pump(() => partyModel.Count == 2);
+    pf.CrossRealmGroups[1].GroupMembers[0].ContentId = 3;
+    tick!(framework);
+    Check(partyModel.Token.IsCancellationRequested && errors.Last().Contains("cancelled"),
+        "PF member replacement cancels a pending translation");
+    partyModel.Gate.SetResult("遅い");
+    partyModel.Gate = null;
+
+    void Blocked(string reason)
+    {
+        int priorErrors = errors.Count;
+        command.Handler("/tl", "--where");
+        command.Handler("/tl", "blocked");
+        tick(framework);
+        Check(errors.Count == priorErrors + 2 && errors[^1] == errors[^2] && errors[^1].Contains("Nothing was sent") &&
+            partyModel.Count == 2 && partySends.Count == 1, reason);
+    }
+    pf.LocalPlayerGroupIndex = 0;
+    Blocked("another alliance group cannot receive a Party message");
+    pf.LocalPlayerGroupIndex = 255;
+    Blocked("out-of-bounds PF group");
+    pf.LocalPlayerGroupIndex = 1;
+    pf.CrossRealmGroups[1].GroupMemberCount = 9;
+    Blocked("invalid PF member count");
+    pf.CrossRealmGroups[1].GroupMemberCount = 2;
+    pf.CrossRealmGroups[1].GroupMembers[0].ContentId = 0;
+    Blocked("incomplete PF roster");
+    pf.CrossRealmGroups[1].GroupMembers[0].ContentId = 1;
+    Blocked("duplicate PF member");
+    pf.CrossRealmGroups[1].GroupMembers[0].ContentId = 2;
+    command.Handler("/tl", "leaving");
+    crossWorld = false;
+    tick(framework);
+    Check(errors.Last().Contains("cancelled") && partySends.Count == 1, "leaving PF cancels queued send");
+    Blocked("a stale PF roster cannot authorize solo Party chat");
 }
 Check(before == null && receive == null, "both chat hooks removed");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");

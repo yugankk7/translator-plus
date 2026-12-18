@@ -80,26 +80,18 @@ internal static class ChatAdapter
 }
 
 // Read only on the game thread. Never pass player IDs or the roster to the translator.
-internal sealed class GameSession(IClientState client, IPlayerState player, IPartyList party)
+internal sealed class GameSession(IClientState client, IPlayerState player, Func<PartyRoster> readParty)
 {
     private readonly ulong character = player.ContentId;
     private readonly uint world = player.CurrentWorld.RowId;
     private readonly uint territory = client.TerritoryType;
     private readonly uint instance = client.Instance;
-    private readonly long partyId = party.PartyId;
-    private readonly ulong[] roster = Enumerable.Range(0, party.Length)
-        .Select(i => party[i]?.ContentId ?? 0).ToArray();
+    private readonly PartyRoster roster = readParty();
 
-    public bool HasParty => partyId != 0 && roster.Length is >= 2 and <= 8 &&
-        roster.Contains(character) && !roster.Contains(0UL) && roster.Distinct().Count() == roster.Length;
+    public string? PartyError => roster.Error(character);
 
-    public bool Current()
-    {
-        if (!client.IsLoggedIn || !player.IsLoaded || character == 0 || character != player.ContentId ||
-            world != player.CurrentWorld.RowId || territory != client.TerritoryType || instance != client.Instance ||
-            partyId != party.PartyId || roster.Length != party.Length) return false;
-        for (var i = 0; i < roster.Length; i++)
-            if (roster[i] != party[i]?.ContentId) return false;
-        return true;
-    }
+    public bool Current() =>
+        client.IsLoggedIn && player.IsLoaded && character != 0 && character == player.ContentId &&
+        world == player.CurrentWorld.RowId && territory == client.TerritoryType && instance == client.Instance &&
+        roster.Matches(readParty());
 }
