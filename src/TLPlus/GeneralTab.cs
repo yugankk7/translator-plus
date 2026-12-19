@@ -61,7 +61,7 @@ internal sealed class GeneralTab(Func<string?> read)
     public void Before(XivChatType kind, ChatChannel channel, string speaker, string text)
     {
         beforePrint = null;
-        if (pending.Count >= 12 || Lines() is not { } lines) return;
+        if (pending.Count >= TranslationEngine.IncomingQueueCapacity || Lines() is not { } lines) return;
         string match = Compact(text);
         beforePrint = new(kind, channel, speaker, text, match, Count(lines, match), Environment.TickCount64);
     }

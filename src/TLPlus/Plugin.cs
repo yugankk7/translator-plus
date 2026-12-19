@@ -24,7 +24,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     private readonly IClientState client;
     private readonly HttpClient http = new(new HttpClientHandler { AllowAutoRedirect = false })
     {
-        Timeout = TimeSpan.FromSeconds(15),
+        Timeout = TranslationEngine.RequestTimeout,
         MaxResponseContentBufferSize = 256 * 1024
     };
     private readonly SettingsWindow window;
@@ -99,7 +99,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
 
     private void OpenSettings() => window.Open(settings);
 
-    private void Save(Settings value)
+    internal void Save(Settings value)
     {
         plugin.SavePluginConfig(value);
         Reset();
@@ -119,17 +119,18 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
 
     private void Update(IFramework _)
     {
+        if (disposed || !framework.IsInFrameworkUpdateThread) return;
         if (session?.Current() == false) Reset();
-        if (engine == null) return;
-        if (engine.HasOutgoing && (pendingSelection == null || CurrentSelection() != pendingSelection))
+        if (engine is not { } current) return;
+        if (current.HasOutgoing && (pendingSelection == null || CurrentSelection() != pendingSelection))
         {
-            engine.CancelOutgoing();
+            current.CancelOutgoing();
             pendingSelection = null;
             Error("Chat channel changed or unavailable. Pending /tl cancelled. Nothing was sent.");
         }
-        general.Tick(engine);
-        engine.Tick();
-        if (!engine.HasOutgoing) pendingSelection = null;
+        general.Tick(current);
+        current.Tick();
+        if (current == engine && !current.HasOutgoing) pendingSelection = null;
     }
 
     private bool PlayerReady => framework.IsInFrameworkUpdateThread && client.IsLoggedIn &&
@@ -150,7 +151,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
 
     private void OnMenuOpened(IMenuOpenedArgs args)
     {
-        if (args.AddonName != "LookingForGroupDetail" || !PlayerReady) return;
+        if (disposed || !PlayerReady || args.AddonName != "LookingForGroupDetail") return;
         var listing = PartyFinderListing.Read(args.AddonPtr);
         if (listing == null) return;
         args.AddMenuItem(new MenuItem
@@ -175,6 +176,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
 
     private void OnCommand(string command, string arguments)
     {
+        if (disposed || !framework.IsInFrameworkUpdateThread) return;
         if (string.IsNullOrWhiteSpace(arguments))
         {
             OpenSettings();
@@ -221,9 +223,8 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     private void Receive(IChatMessage line, bool before)
     {
         var options = settings.Translation;
-        if (!settings.Enabled || settings.ProtectedKey == null || line.IsHandled ||
-            ChatAdapter.Channel(line.LogKind) is not { } channel || !options.ListensTo(channel) ||
-            !PlayerReady) return;
+        if (disposed || !settings.Enabled || settings.ProtectedKey == null || !PlayerReady || line.IsHandled ||
+            ChatAdapter.Channel(line.LogKind) is not { } channel || !options.ListensTo(channel)) return;
 
         string text = line.Message.TextValue;
         if (text.Length > 1000 || !options.MatchesSource(text) || !ChatText.IsSafeLocal(text) ||
@@ -242,6 +243,13 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
 
     void IChatPort.ShowLocal(LocalTranslation line)
     {
+        // Several buffered lines can drain in one update. Verify each one at the point of use.
+        if (disposed || !framework.IsInFrameworkUpdateThread) return;
+        if (session?.Current() != true)
+        {
+            Reset();
+            return;
+        }
         string label = line.Channel.Label();
         string sender = line.Speaker == label ? "" : line.Speaker + ": ";
         if (line.LogKind is not ushort kind)
@@ -282,6 +290,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
 
     public void Dispose()
     {
+        if (disposed) return;
         disposed = true;
         if (contextMenu != null) contextMenu.OnMenuOpened -= OnMenuOpened;
         chat.CheckMessageHandled -= BeforeChat;

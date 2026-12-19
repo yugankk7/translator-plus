@@ -43,7 +43,7 @@ using (var engine = new TranslationEngine(model, port, new(), clock))
     engine.Outgoing(Party, "hello");
     engine.Outgoing(Party, "second");
     engine.Tick();
-    Check(model.Requests.Count == 1 && port.Errors.Count == 1, "rate limit and pending command guard");
+    Check(engine.HasOutgoing && port.Errors.Count == 1, "pending command guard");
     clock.Advance();
     await Pump(engine, () => port.Sent.Count == 1);
     Check(port.Sent.Single() == (Party, "こんにちは！") &&
@@ -74,15 +74,20 @@ using (var engine = new TranslationEngine(model, port, new(), clock))
     Check(port.Sent.Count == 2 && port.Errors.Last().Contains("No retry"), "ambiguous send consumed once");
     port.ThrowOnSend = false;
 
-    for (int i = 0; i < 8; i++) Check(engine.Incoming(Party, "A", $"練習{i}"), "queue space");
+    model.IncomingGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    for (int i = 0; i < 32; i++) Check(engine.Incoming(Party, "A", $"練習{i}"), "queue space");
     Check(!engine.Incoming(Party, "B", "練習"), "bounded queue");
     engine.Outgoing(Party, "priority");
     await Pump(engine, () => !engine.HasOutgoing);
-    Check(model.Requests.Last().Text == "priority" && model.Requests.Last().Context.Count == 6, "priority and bounded context");
+    var priority = model.Requests.Single(r => r.Text == "priority");
+    Check(priority.Context.SequenceEqual(Enumerable.Range(26, 6).Select(i => $"練習{i}")), "priority and bounded context");
+    await Pump(engine, () => model.Requests.Count(r => r.Text.StartsWith("練習")) == 4);
     engine.Outgoing(Party, "stale");
     clock.Advance(31);
     engine.Tick();
     engine.Tick();
+    model.IncomingGate.SetResult("Expired");
+    model.IncomingGate = null;
     Check(!engine.HasOutgoing && port.Sent.Count == 3 && port.Local.Count == 1, "discard expired messages");
 }
 
@@ -127,16 +132,13 @@ using (var engine = new TranslationEngine(channels, new FakePort(), new(Incoming
         "duplicate detection scoped to the channel");
     engine.Outgoing(Cwls3, "hello");
     await Pump(engine, () => !engine.HasOutgoing);
-    Check(channels.Requests.Single().Context.Count == 0, "no party text in outgoing CWLS");
-    for (int i = 2; i <= 4; i++)
-    {
-        clock.Advance();
-        await Pump(engine, () => channels.Requests.Count == i);
-    }
+    Check(channels.Requests.Single(r => r.Direction == Direction.Outgoing).Context.Count == 0,
+        "no party text in outgoing CWLS");
+    await Pump(engine, () => channels.Requests.Count == 4);
     Check(channels.Requests.All(r => r.Context.Count == 0), "CWLS does not use Party or other CWLS context");
 }
 
-var raid = new FakeModel { Result = "D1はたぶん2番の塔です" };
+var raid = new FakeModel { Result = "D1はたぶん2番の塔です", IncomingResult = "Mechanic" };
 var raidChat = new FakePort();
 var raidSettings = new TranslationSettings(Say: true, IncomingCwls: 3, AdditionalContext: true);
 using (var engine = new TranslationEngine(raid, raidChat, raidSettings, clock))
@@ -164,15 +166,12 @@ using (var engine = new TranslationEngine(raid, raidChat, raidSettings, clock))
     engine.Incoming(Cwls2, "D", "塔");
     engine.Incoming(Cwls2, "E", "散開");
     await Send(callout);
-    Check(raid.Requests.Count == 3 && raid.Requests.Last().Context.SequenceEqual(["塔", "散開"]),
+    Check(raid.Requests.Count(r => r.Direction == Direction.Outgoing) == 3 &&
+        raid.Requests.Last(r => r.Direction == Direction.Outgoing).Context.SequenceEqual(["塔", "散開"]),
         "changed context misses cache, no cross-channel lines or model output");
-    raid.Result = "Mechanic";
-    for (var i = 1; i <= 5; i++)
-    {
-        clock.Advance();
-        await Pump(engine, () => raidChat.Local.Count == i);
-    }
-    Check(raid.Requests.Last().Context.SequenceEqual(["塔"]), "incoming context snapshot excludes current line");
+    await Pump(engine, () => raidChat.Local.Count == 5);
+    Check(raid.Requests.Single(r => r.Text == "散開").Context.SequenceEqual(["塔"]),
+        "incoming context snapshot excludes current line");
     raid.Result = "D1はたぶん2番の塔です";
     clock.Advance(121);
     await Send(callout);
@@ -217,7 +216,7 @@ using (var engine = new TranslationEngine(repeated, display, new(Say: true, Inco
         "hide altered incoming assignments without touching the original");
 }
 
-var listings = new FakeModel { Result = "Practice for 1 food buff. Recruiting until 1." };
+var listings = new FakeModel { Result = "Practice for 1 food buff. Recruiting until 1.", IncomingResult = "Mitigation" };
 var pfPort = new FakePort();
 const string description = "練習 1飯 1時まで募集";
 using (var engine = new TranslationEngine(listings, pfPort, new(AdditionalContext: true), clock))
@@ -233,15 +232,16 @@ using (var engine = new TranslationEngine(listings, pfPort, new(AdditionalContex
     engine.TranslateListing("A", description);
     engine.TranslateListing("B", description);
     Check(!engine.HasOutgoing && pfPort.Errors.Last().Contains("pending"), "PF double click cannot replace the job");
-    await Pump(engine, () => pfPort.Local.Count == 1);
-    var requestPF = listings.Requests.Single();
+    await Pump(engine, () => pfPort.Local.Count == 2);
+    var requestPF = listings.Requests.Single(r => r.Text == description);
     Check(requestPF.Text == description && requestPF.Context.Count == 0 && requestPF.Glossary.Any(t => t.Contains("飯")) &&
-        pfPort.Local.Single() == (PartyFinder, "A", listings.Result) && pfPort.LastLogKind == null,
+        pfPort.Local.Contains((PartyFinder, "A", listings.Result)) && pfPort.Local.Contains((Party, "B", "Mitigation")) &&
+        pfPort.LastLogKind == null && pfPort.Errors.Count == 3,
         "manual PF read uses glossary without party chat or native channel");
     engine.TranslateListing("", description);
     clock.Advance();
     engine.Tick();
-    Check(pfPort.Local.Last() == (PartyFinder, "PF", listings.Result) && listings.Requests.Count == 1,
+    Check(pfPort.Local.Last() == (PartyFinder, "PF", listings.Result) && listings.Requests.Count == 2,
         "repeat click uses cached text with current leader fallback");
     listings.Result = "こんにちは";
     engine.Outgoing(Party, "hello");
@@ -252,14 +252,14 @@ using (var engine = new TranslationEngine(listings, pfPort, new(AdditionalContex
     engine.TranslateListing("C", "新しい募集");
     clock.Advance(31);
     engine.Tick();
-    Check(pfPort.Errors.Last().Contains("expired") && listings.Requests.Count == 2, "expired PF job is dropped");
+    Check(pfPort.Errors.Last().Contains("expired") && listings.Requests.Count == 3, "expired PF job is dropped");
     listings.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
     engine.TranslateListing("C", "募集");
-    await Pump(engine, () => listings.Requests.Count == 3);
+    await Pump(engine, () => listings.Requests.Count == 4);
     engine.Dispose();
     listings.Gate.SetResult("Recruiting");
     engine.Tick();
-    Check(listings.Token.IsCancellationRequested && pfPort.Local.Count == 2 && pfPort.Sent.Count == 1,
+    Check(listings.Token.IsCancellationRequested && pfPort.Local.Count == 3 && pfPort.Sent.Count == 1,
         "stale PF result ignored on unload");
 }
 
@@ -388,15 +388,15 @@ handler.Status = HttpStatusCode.Unauthorized;
 var failed = new FakePort();
 using (var engine = new TranslationEngine(client, failed, new(), clock))
 {
+    int calls = handler.Calls;
     engine.Incoming(Party, "A", "軽減");
     engine.Incoming(Party, "B", "軽減");
-    await Pump(engine, () => failed.Errors.Count == 1);
+    engine.Incoming(Party, "C", "離席します");
+    await Pump(engine, () => failed.Local.Count == 1);
+    Check(handler.Calls == calls + 2 && failed.Errors.Count == 1, "two failed requests, one incoming notice");
     clock.Advance();
     engine.Outgoing(Party, "hello");
     await Pump(engine, () => !engine.HasOutgoing);
-    clock.Advance();
-    int calls = handler.Calls;
-    await Pump(engine, () => handler.Calls > calls);
     clock.Advance();
     engine.Outgoing(Party, "hello");
     await Pump(engine, () => !engine.HasOutgoing);
@@ -429,6 +429,7 @@ foreach (var scope in new[] { IncomingScope.General, IncomingScope.AllPlayers })
     Check(network.Calls == 5 && network.LastContext.SequenceEqual(["軽減", "H1 よろしく", "ｱﾘｶﾞﾄｳ", "アリガトウ"])
         && output.Sent.Count == 0, "incoming filtering precedes context, API and display");
 }
+ParallelTests.Run();
 Console.WriteLine("Core queue, safety and mocked Responses API tests passed.");
 
 sealed class Clock : TimeProvider
@@ -441,14 +442,20 @@ sealed class Clock : TimeProvider
 sealed class FakeModel : ITranslator
 {
     public string Result = "Mitigation";
+    public string? IncomingResult;
+    public TaskCompletionSource<string>? IncomingGate;
     public ConcurrentQueue<TranslationRequest> Requests = new();
-    public CancellationToken Token;
+    private readonly ConcurrentQueue<CancellationToken> tokens = new();
+    public CancellationToken Token => tokens.Last();
     public TaskCompletionSource<string>? Gate;
     public Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct)
     {
-        Token = ct;
+        tokens.Enqueue(ct);
+        var task = request.Direction == Direction.Incoming && request.SourceLanguage != "auto"
+            ? IncomingGate?.Task ?? Gate?.Task ?? Task.FromResult(IncomingResult ?? Result)
+            : Gate?.Task ?? Task.FromResult(Result);
         Requests.Enqueue(request);
-        return Gate?.Task ?? Task.FromResult(Result);
+        return task;
     }
 }
 
@@ -458,15 +465,25 @@ sealed class FakePort : IChatPort
     public List<(ChatChannel, string)> Sent = [];
     public List<string> Errors = [];
     public bool ThrowOnSend;
+    public int? ExpectedThread;
+    public List<LocalTranslation> Lines = [];
+    private void CheckThread()
+    {
+        if (ExpectedThread != null && Environment.CurrentManagedThreadId != ExpectedThread)
+            throw new Exception("Chat port called off the framework thread");
+    }
     public ushort? LastLogKind;
     public void ShowLocal(LocalTranslation line)
     {
+        CheckThread();
+        Lines.Add(line);
         LastLogKind = line.LogKind;
         Local.Add((line.Channel, line.Speaker, line.Translation));
     }
-    public void ShowError(string message) => Errors.Add(message);
+    public void ShowError(string message) { CheckThread(); Errors.Add(message); }
     public void SendExplicit(ChatChannel destination, string translation)
     {
+        CheckThread();
         Sent.Add((destination, translation));
         if (ThrowOnSend) throw new InvalidOperationException();
     }
@@ -483,7 +500,7 @@ sealed class FakeHttpHandler : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
     {
-        Calls++;
+        Interlocked.Increment(ref Calls);
         using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
         var root = json.RootElement;
         using var input = JsonDocument.Parse(root.GetProperty("input").GetString()!);

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using Dalamud.Game.Chat;
 using Dalamud.Game.ClientState.Party;
@@ -112,11 +113,15 @@ if (OperatingSystem.IsWindows())
 
 var local = new List<string>();
 var entries = new List<XivChatEntry>();
+Action? afterPrint = null;
 var errors = new List<string>();
 var sent = new List<string>();
 int partyLength = 2;
 long partyId = 42;
 ulong member = 2;
+ulong character = 1;
+uint territory = 1;
+bool loggedIn = true;
 var first = Mock.Of<IPartyMember>((_, _) => 1UL);
 var second = Mock.Of<IPartyMember>((_, _) => member);
 var party = Mock.Of<IPartyList>((method, args) => method switch
@@ -128,13 +133,18 @@ var party = Mock.Of<IPartyList>((method, args) => method switch
 });
 var player = Mock.Of<IPlayerState>((method, _) => method switch
 {
-    "get_ContentId" => 1UL,
+    "get_ContentId" => character,
     "get_CharacterName" => "My Name",
     "get_IsLoaded" => true,
     "get_CurrentWorld" => new Lumina.Excel.RowRef<Lumina.Excel.Sheets.World>(),
     _ => throw new Exception(method)
 });
-var client = Mock.Of<IClientState>((method, _) => method == "get_IsLoggedIn" ? true : 1u);
+var client = Mock.Of<IClientState>((method, _) => method switch
+{
+    "get_IsLoggedIn" => loggedIn,
+    "get_TerritoryType" => territory,
+    _ => 1u
+});
 Action? openMain = null;
 var ui = Mock.Of<IUiBuilder>((method, args) =>
 {
@@ -175,6 +185,7 @@ var chat = Mock.Of<IChatGui>((method, args) =>
         case "Print" when args[0] is XivChatEntry entry:
             entries.Add(entry);
             local.Add($"{entry.Name.TextValue}: {entry.Message.TextValue}");
+            afterPrint?.Invoke();
             break;
         case "Print": local.Add((string)args[0]!); break;
         case "PrintError": errors.Add((string)args[0]!); break;
@@ -390,10 +401,10 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     panel += "\r[CWLS1]<Other Player> " + string.Join("\r\n    ", mixed.Chunk(19).Select(chars => new string(chars)));
     Incoming(XivChatType.CrossLinkShell1, body: japanese);
     panel += "\r[CWLS1]<Other Player> " + string.Join(nativeWrap + "   ", japanese.Chunk(16).Select(chars => new string(chars)));
-    await Pump(() => local.Count == prior + 1);
-    Check(longModel.Last?.Text == mixed && longModel.Last.Context.Count == 0, "Windows wraps match, real message boundaries stay separate");
     await Pump(() => local.Count == prior + 2);
-    Check(longModel.Last?.Text == japanese && longModel.Count == 2 && sent.Count == 3 &&
+    Check(longModel.Requests.Single(r => r.Text == mixed).Context.Count == 0,
+        "Windows wraps match, real message boundaries stay separate");
+    Check(longModel.Requests.Any(r => r.Text == japanese) && longModel.Count == 2 && sent.Count == 3 &&
         entries.TakeLast(2).All(e => e.Type == XivChatType.CrossLinkShell1 &&
             e.Name.TextValue == "[TL+] Other Player" && e.Message.TextValue == "Mitigation"),
         "two back-to-back multi-wrap CWLS bodies translated intact and only locally");
@@ -606,20 +617,105 @@ using (new Plugin(plugin, commands, framework, chat, player, party, client, sent
     Check(entries.Count == priorEntries + 11 && colors.Count == 0 && sent.Count == 4, "no recursive translation or send");
 }
 Check(before == null && receive == null, "both chat hooks removed");
+
+// Several local results can be printed by one update. A change during the
+// first game call invalidates the rest of the same frame's delivery queue.
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, colors))
+{
+    int prior = local.Count;
+    Incoming(XivChatType.Party, body: "離席");
+    Incoming(XivChatType.Party, body: "とんかつ");
+    afterPrint = () => territory++;
+    tick!(framework);
+    afterPrint = null;
+    tick(framework);
+    Check(local.Count == prior + 1 && entries.Last().Message.TextValue == "I'll be AFK.",
+        "zone change during a drain drops remaining results");
+}
+
+// Simultaneous visible lines must fit through the General tab prefilter too.
+panel = "old";
+var visible = new Translator();
+options.Translation = new(Scope: IncomingScope.General);
+using (new Plugin(plugin, commands, framework, chat, player, party, client, sent.Add, visible, () => panel))
+{
+    int prior = entries.Count;
+    for (int i = 0; i < 24; i++)
+    {
+        string body = $"発言{(char)('あ' + i)}";
+        Incoming(XivChatType.Party, $"Member {i}", body: body);
+        panel += $"\rMember {i}: {body}";
+    }
+    await Pump(() => entries.Count == prior + 24);
+    Check(visible.Count == 24 && entries.Skip(prior).Select(e => e.Name.TextValue)
+        .SequenceEqual(Enumerable.Range(0, 24).Select(i => $"[TL+] Member {i}")), "General burst in event order");
+}
+options.Translation = new(Scope: IncomingScope.AllPlayers);
+
+// Each reset must drop active HTTP calls, a completed local line behind them,
+// and remaining queued chat. A late success cannot reach the next session.
+foreach (string change in new[] { "member", "party", "character", "zone", "logout", "settings", "unload" })
+{
+    int prior = local.Count, priorErrors = errors.Count, priorSends = sent.Count;
+    var blocked = new Translator { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+    using var instance = new Plugin(plugin, commands, framework, chat, player, party, client,
+        sent.Add, blocked, readSelection: () => cwls, contextMenu: menus);
+    foreach (string body in new[] { "軽減", "塔", "頭割り", "練習" }) Incoming(XivChatType.Party, body: body);
+    Incoming(XivChatType.Party, body: "離席");
+    Incoming(XivChatType.Party, body: "散開");
+    await Pump(() => blocked.Count == 4);
+    var staleTick = tick!;
+    var staleCommand = command!;
+    switch (change)
+    {
+        case "member": member++; break;
+        case "party": partyId++; break;
+        case "character": character++; break;
+        case "zone": territory++; break;
+        case "logout": loggedIn = false; break;
+        case "settings": instance.Save(new Settings
+        {
+            Enabled = true, ProtectedKey = [1, 2, 3], Translation = new(ReadLanguage: "French")
+        }); break;
+        case "unload": instance.Dispose(); break;
+    }
+    staleTick(framework);
+    Check(blocked.Calls.All(c => c.Token.IsCancellationRequested), $"all workers cancelled on {change}");
+    character = 1;
+    loggedIn = true;
+    blocked.Gate.SetResult("Late");
+    blocked.Gate = null;
+    if (change == "unload")
+    {
+        staleCommand.Handler("/tl", "late");
+        staleTick(framework);
+        Check(tick == null && receive == null && before == null && opened == null && openMain == null &&
+            blocked.Count == 4 && local.Count == prior, "unloaded callbacks inert");
+    }
+    else
+    {
+        Incoming(XivChatType.Party, body: "軽減");
+        await Pump(() => blocked.Count == 5 && local.Count > prior);
+        Check(blocked.Last!.Context.Count == 0 && blocked.Last.TargetLanguage == (change == "settings" ? "French" : "English")
+            && local.Count == prior + 1 && entries.Last().Message.TextValue == "Mitigation" && blocked.Count == 5,
+            $"new session isolated after {change}");
+    }
+    Check(sent.Count == priorSends && errors.Count == priorErrors, $"no stale send or notice after {change}");
+}
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 
 sealed class Translator : ITranslator
 {
-    public int Count;
-    public TranslationRequest? Last;
+    public readonly ConcurrentQueue<(TranslationRequest Request, CancellationToken Token)> Calls = new();
+    public IEnumerable<TranslationRequest> Requests => Calls.Select(c => c.Request);
+    public int Count => Calls.Count;
+    public TranslationRequest? Last => Requests.LastOrDefault();
     public TaskCompletionSource<string>? Gate;
-    public CancellationToken Token;
+    public CancellationToken Token => Calls.Last().Token;
     public Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct)
     {
-        Last = request;
-        Token = ct;
         var gate = Gate;
-        Interlocked.Increment(ref Count);
+        Calls.Enqueue((request, ct));
         if (gate != null) return gate.Task;
         return Task.FromResult(request.Direction == Direction.Incoming
             ? request.Text.StartsWith("MT ") ? "MT hello" : "Mitigation" : "こんにちは");

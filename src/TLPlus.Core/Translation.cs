@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -59,7 +60,14 @@ public sealed record TranslationRequest(
 
 public interface ITranslator
 {
+    // Calls may overlap. Implementations must honor cancellation and keep all game access off workers.
     Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct);
+}
+
+internal sealed class RateLimitException(RetryConditionHeaderValue? retryAfter)
+    : HttpRequestException("Translation API HTTP 429.", null, HttpStatusCode.TooManyRequests)
+{
+    public RetryConditionHeaderValue? RetryAfter { get; } = retryAfter;
 }
 
 public static class ChatText
@@ -130,6 +138,8 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
             max_output_tokens = 500
         });
         using var response = await http.SendAsync(message, ct).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            throw new RateLimitException(response.Headers.RetryAfter);
         if (!response.IsSuccessStatusCode)
             throw new HttpRequestException($"Translation API HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));

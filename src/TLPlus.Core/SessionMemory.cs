@@ -6,7 +6,7 @@ internal sealed class SessionMemory(TimeProvider clock, TranslationSettings sett
 {
     private readonly Dictionary<ChatChannel, Queue<(long At, string Text)>> context = [];
     private readonly Dictionary<Key, (long At, string Text)> cache = [];
-    private sealed record Key(ChatChannel Channel, Direction Direction, string Source, string Target,
+    internal sealed record Key(ChatChannel Channel, Direction Direction, string Source, string Target,
         string Text, string Context);
 
     public string[] Snapshot(ChatChannel channel, long now)
@@ -40,23 +40,22 @@ internal sealed class SessionMemory(TimeProvider clock, TranslationSettings sett
     }
 
     // ChatText rejects newlines, so this preserves exact message boundaries.
-    private static Key CacheKey(ChatChannel channel, TranslationRequest request) =>
+    internal static Key CacheKey(ChatChannel channel, TranslationRequest request) =>
         new(channel, request.Direction, request.SourceLanguage, request.TargetLanguage,
             request.Text, string.Join('\n', request.Context));
 
-    public string? Find(ChatChannel channel, TranslationRequest request)
+    public string? Find(Key key)
     {
-        var key = CacheKey(channel, request);
         if (!cache.TryGetValue(key, out var entry)) return null;
         if (clock.GetElapsedTime(entry.At).TotalSeconds < 60) return entry.Text;
         cache.Remove(key);
         return null;
     }
 
-    public void Store(ChatChannel channel, TranslationRequest request, string result)
+    public void Store(Key key, string result)
     {
         if (cache.Count >= 64) cache.Remove(cache.MinBy(pair => pair.Value.At).Key);
-        cache[CacheKey(channel, request)] = (clock.GetTimestamp(), result);
+        cache[key] = (clock.GetTimestamp(), result);
     }
 
     public void Clear()

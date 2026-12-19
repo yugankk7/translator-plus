@@ -49,28 +49,44 @@ public interface IChatPort
 public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     TranslationSettings settings, TimeProvider clock) : IDisposable
 {
-    private readonly SessionMemory memory = new(clock, settings);
+    public const int MaxConcurrentIncoming = 4;
+    public const int IncomingQueueCapacity = 32;
+    public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(30);
+    private const int MaxIncomingRetries = 1;
+
     private sealed record Job(ChatChannel Channel, string? Speaker, TranslationRequest Request, long Created,
-        ushort? LogKind = null);
+        ushort? LogKind = null)
+    {
+        public readonly SessionMemory.Key Key = SessionMemory.CacheKey(Channel, Request);
+        public readonly string? Local = JapaneseChat.LocalEnglish(Request);
+        public TranslationCall? Call;
+        public TranslationResult? Result;
+        public int Retries;
+        public bool Automatic => Request.Direction == Direction.Incoming && Channel != ChatChannel.PartyFinder;
+    }
+
+    private readonly SessionMemory memory = new(clock, settings);
+    private readonly TranslationBackoff backoff = new(clock);
+    // The FIFO is also the reorder buffer. A ready line waiting behind a slow
+    // predecessor counts against queue space, so retained text stays bounded.
     private readonly Queue<Job> incoming = new();
+    private readonly List<Job> active = new(MaxConcurrentIncoming + 1);
     private readonly Queue<(ChatChannel Channel, string Speaker, string Text, long Time)> recent = new();
-    private readonly CancellationTokenSource stop = new();
-    private CancellationTokenSource? outgoingStop;
     private Job? outgoing;
     private Job? listing;
-    private Job? active;
-    private sealed record Outcome(string? Text, string? Error, bool Reused = false);
-    private Task<Outcome>? work;
-    private long? lastStart;
     private long? lastError;
     private long lastPrune = clock.GetTimestamp();
     private bool disposed;
 
-    public bool HasOutgoing => outgoing != null || active?.Request.Direction == Direction.Outgoing;
+    public bool HasOutgoing => outgoing != null;
+
+    private bool QueueFull => incoming.Count >= IncomingQueueCapacity &&
+        incoming.Count(job => job.Call == null) >= IncomingQueueCapacity;
 
     public bool Incoming(ChatChannel channel, string speaker, string text, ushort? logKind = null)
     {
-        if (disposed || incoming.Count >= 8 || !settings.ListensTo(channel) ||
+        if (disposed || QueueFull || !settings.ListensTo(channel) ||
             string.IsNullOrWhiteSpace(speaker) || speaker.Length > 100 || !ChatText.IsSafeLocal(speaker) ||
             text.Length > 1000 || !ChatText.IsSafeLocal(text) || !settings.MatchesSource(text))
             return false;
@@ -94,7 +110,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     public void TranslateListing(string recruiter, string description)
     {
         if (disposed) return;
-        if (listing != null || active?.Channel == ChatChannel.PartyFinder)
+        if (listing != null)
             chat.ShowError("A Party Finder translation is already pending.");
         else if (description.Length > 1000 || !ChatText.IsSafeLocal(description))
             chat.ShowError("Cannot read this Party Finder description.");
@@ -130,12 +146,8 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
 
     public void CancelOutgoing()
     {
+        outgoing?.Call?.Cancel();
         outgoing = null;
-        if (active?.Request.Direction != Direction.Outgoing) return;
-        // Drain the worker as usual, even if the translator ignores cancellation.
-        // Detach its job first so a late result cannot be cached or delivered.
-        active = null;
-        outgoingStop?.Cancel();
     }
 
     private void TrimDuplicates(long now)
@@ -153,66 +165,119 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
             TrimDuplicates(lastPrune);
             memory.Prune(lastPrune);
         }
-        if (work is { IsCompleted: false }) return;
-        if (work != null)
-        {
-            var job = active;
-            var result = work.GetAwaiter().GetResult();
-            // Consume the result before any game call. A failed send may already
-            // have reached the server and must never be retried.
-            active = null;
-            work = null;
-            outgoingStop?.Dispose();
-            outgoingStop = null;
-            if (job != null) Deliver(job, result);
-            return;
-        }
+        Collect();
 
-        if (lastStart is long last && clock.GetElapsedTime(last).TotalSeconds < 1) return;
-        var next = outgoing;
-        outgoing = null;
-        if (next == null)
-        {
-            next = listing;
-            listing = null;
-        }
-        while (next == null && incoming.TryDequeue(out var item))
-            if (!Expired(item)) next = item;
-        if (next == null) return;
-        if (Expired(next))
-        {
-            chat.ShowError("Translation expired. Nothing was sent.");
-            return;
-        }
+        // A command owns a separate slot even under full load. A manual PF
+        // translation gets the next incoming slot before automatic chat.
+        AdvanceManual(ref outgoing);
+        if (disposed) return;
+        AdvanceManual(ref listing);
+        if (disposed) return;
 
-        if (JapaneseChat.LocalEnglish(next.Request) is string local)
+        foreach (var job in incoming)
+            Dispatch(job);
+
+        // Remove before any game call. A callback can reenter or reset the session.
+        while (incoming.TryPeek(out var first) && (first.Result != null || Expired(first)))
         {
-            Deliver(next, new Outcome(local, null, Reused: true));
-            return;
+            incoming.Dequeue();
+            if (!Expired(first)) Deliver(first, first.Result!);
         }
-        lastStart = clock.GetTimestamp();
-        if (memory.Find(next.Channel, next.Request) is string cached)
-        {
-            Deliver(next, new Outcome(cached, null, Reused: true));
-            return;
-        }
-        active = next;
-        var request = next.Request;
-        if (request.Direction == Direction.Outgoing)
-            outgoingStop = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-        var token = outgoingStop?.Token ?? stop.Token;
-        work = Task.Run(async () =>
-        {
-            try
-            {
-                token.ThrowIfCancellationRequested();
-                return new Outcome(await translator.TranslateAsync(request, token).ConfigureAwait(false), null);
-            }
-            catch (Exception error) { return new Outcome(null, TranslationFailure.Describe(error)); }
-        });
     }
 
-    private bool Expired(Job job) => clock.GetElapsedTime(job.Created).TotalSeconds >= 30;
+    private void AdvanceManual(ref Job? slot)
+    {
+        if (slot is not { } job) return;
+        Dispatch(job);
+        if (job.Result == null && !Expired(job)) return;
+        slot = null;
+        Deliver(job, job.Result ?? new(null, "Translation expired."));
+    }
+
+    private bool Expired(Job job) => clock.GetElapsedTime(job.Created) >= Lifetime;
+
+    private void Collect()
+    {
+        for (int i = active.Count - 1; i >= 0; i--)
+        {
+            var job = active[i];
+            var call = job.Call!;
+            if (!call.Work.IsCompleted)
+            {
+                // Release the display position even if a translator ignores cancellation.
+                // Count the actual call against capacity until it really stops.
+                if (!call.Cancelled && (Expired(job) || clock.GetElapsedTime(call.Started) >= RequestTimeout))
+                {
+                    call.Cancel();
+                    job.Result = new(null, TranslationFailure.Timeout);
+                }
+                continue;
+            }
+
+            active.RemoveAt(i);
+            job.Call = null;
+            call.Dispose();
+            if (call.Cancelled) continue;
+
+            var result = call.Work.GetAwaiter().GetResult();
+            if (result.RateLimit is { } retry)
+            {
+                backoff.Limit(retry);
+                // Only retry automatic reads, and only within the original lifetime.
+                if (job.Automatic && job.Retries < MaxIncomingRetries &&
+                    backoff.Remaining < Lifetime - clock.GetElapsedTime(job.Created))
+                {
+                    job.Retries++;
+                    continue;
+                }
+            }
+            else if (result.Text != null) backoff.Success();
+
+            if (Expired(job)) continue;
+            job.Result = result;
+            if (result.Error == null)
+            {
+                job.Result = Checked(job, result.Text);
+                if (job.Result.Error == null) memory.Store(job.Key, result.Text!);
+            }
+        }
+    }
+
+    private void Dispatch(Job job)
+    {
+        if (job.Result != null || job.Call != null || Expired(job)) return;
+        if ((job.Local ?? memory.Find(job.Key)) is string reused)
+        {
+            job.Result = Checked(job, reused);
+            return;
+        }
+
+        var remaining = backoff.Remaining;
+        if (remaining > TimeSpan.Zero)
+        {
+            // A long Retry-After must not strand ready lines or cause an early retry.
+            if (remaining >= Lifetime - clock.GetElapsedTime(job.Created))
+                job.Result = new(null, TranslationFailure.RateLimit);
+            return;
+        }
+
+        int count = 0;
+        foreach (var other in active)
+        {
+            if (other.Request.Direction != job.Request.Direction) continue;
+            // Let an identical in-flight cache key finish first. Its validated
+            // result can be reused without sharing the speaker or log kind.
+            if (!other.Call!.Cancelled && other.Key == job.Key) return;
+            count++;
+        }
+        int limit = job.Request.Direction == Direction.Outgoing ? 1 : MaxConcurrentIncoming;
+        if (count >= limit) return;
+        job.Call = new(translator, job.Request, clock.GetTimestamp());
+        active.Add(job);
+    }
+
+    private static TranslationResult Checked(Job job, string? text) =>
+        Validate(job, text) is { } error ? new(null, error) : new(text, null);
 
     private static string? Validate(Job job, string? result)
     {
@@ -231,13 +296,13 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         return null;
     }
 
-    private void Deliver(Job job, Outcome outcome)
+    private void Deliver(Job job, TranslationResult outcome)
     {
         var incomingJob = job.Request.Direction == Direction.Incoming;
         var expired = Expired(job);
         if (expired && incomingJob && job.Channel != ChatChannel.PartyFinder) return;
         var result = outcome.Text;
-        var reason = expired ? "Translation expired." : outcome.Error ?? Validate(job, result);
+        var reason = expired ? "Translation expired." : outcome.Error;
         if (reason != null || result == null)
         {
             if (!incomingJob)
@@ -252,7 +317,6 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
             return;
         }
 
-        if (!outcome.Reused) memory.Store(job.Channel, job.Request, result);
         if (incomingJob)
         {
             chat.ShowLocal(new(job.Channel, job.Speaker!, job.Request.Text, result, job.LogKind));
@@ -266,13 +330,11 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     {
         if (disposed) return;
         disposed = true;
-        stop.Cancel();
-        outgoingStop?.Dispose();
-        stop.Dispose();
+        foreach (var job in active) job.Call!.Cancel();
+        active.Clear();
         incoming.Clear();
         recent.Clear();
         memory.Clear();
-        active = outgoing = listing = null;
-        work = null;
+        outgoing = listing = null;
     }
 }
