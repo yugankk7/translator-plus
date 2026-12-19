@@ -44,6 +44,14 @@ public interface IChatPort
     void ShowError(string message);
 }
 
+// The game adapter can still decline delivery at its last session or destination check.
+// Keep the original IChatPort surface for external translators and benchmarks.
+internal interface IVerifiedChatPort
+{
+    bool TryShowLocal(LocalTranslation line);
+    bool TrySendExplicit(ChatChannel destination, string translation);
+}
+
 // One instance per character, party, location and settings snapshot. Only the
 // translation task runs off-thread. No worker can access a game service or send.
 public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
@@ -63,6 +71,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         public TranslationCall? Call;
         public TranslationResult? Result;
         public int Retries;
+        public TranslationTrace? Trace;
         public bool Automatic => Request.Direction == Direction.Incoming && Channel != ChatChannel.PartyFinder;
     }
 
@@ -79,30 +88,91 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     private long lastPrune = clock.GetTimestamp();
     private bool disposed;
 
+    private RecordingWriter? recorder;
+    private Guid recordingSession;
+    private long sequence;
+
+    internal Guid RecordingSession => recordingSession;
+
+    internal void SetRecorder(RecordingWriter? next)
+    {
+        if (recorder == next) return;
+        if (recorder != null) EndTraces("recording_stopped");
+        recorder = next;
+        recordingSession = next == null ? Guid.Empty : Guid.NewGuid();
+        sequence = 0;
+    }
+
+    private void EndTraces(string outcome)
+    {
+        void End(Job? job)
+        {
+            if (job == null) return;
+            job.Trace?.Finish(outcome, outcome == "cancelled" ? "session_ended" : null);
+            job.Trace = null;
+        }
+        foreach (var job in incoming) End(job);
+        End(listing);
+        End(outgoing);
+    }
+
+    private Job Observe(Job job, int excluded = 0)
+    {
+        if (recorder != null && job.Channel != ChatChannel.Tell)
+            job.Trace = TranslationTrace.Begin(recorder, clock, job.Created, recordingSession,
+                ++sequence, job.Channel, job.Request, excluded);
+        return job;
+    }
+
+    private void Skipped(ChatChannel channel, string text, string reason, Direction direction = Direction.Incoming)
+    {
+        if (recorder == null || channel == ChatChannel.Tell) return;
+        bool sending = direction == Direction.Outgoing;
+        var request = new TranslationRequest(direction, text, sending ? settings.WriteLanguage : settings.ReadLanguage,
+            [], [], sending || channel == ChatChannel.PartyFinder ? "auto" : settings.EffectiveSource);
+        TranslationTrace.Begin(recorder, clock, clock.GetTimestamp(), recordingSession, ++sequence, channel,
+            request, 0)?.Finish("skipped", reason);
+    }
+
     public bool HasOutgoing => outgoing != null;
 
     private bool QueueFull => incoming.Count >= IncomingQueueCapacity &&
         incoming.Count(job => job.Call == null) >= IncomingQueueCapacity;
 
-    public bool Incoming(ChatChannel channel, string speaker, string text, ushort? logKind = null)
+    public bool Incoming(ChatChannel channel, string speaker, string text, ushort? logKind = null) =>
+        Incoming(channel, speaker, text, logKind, recordingSession);
+
+    internal bool Incoming(ChatChannel channel, string speaker, string text, ushort? logKind, Guid consent)
     {
-        if (disposed || QueueFull || !settings.ListensTo(channel) ||
+        if (disposed || !settings.ListensTo(channel) ||
             string.IsNullOrWhiteSpace(speaker) || speaker.Length > 100 || !ChatText.IsSafeLocal(speaker) ||
             text.Length > 1000 || !ChatText.IsSafeLocal(text) || !settings.MatchesSource(text))
             return false;
 
+        if (QueueFull)
+        {
+            if (consent == recordingSession) Skipped(channel, text, "queue_full");
+            return false;
+        }
         var now = clock.GetTimestamp();
         TrimDuplicates(now);
-        if (recent.Any(x => x.Channel == channel && x.Speaker == speaker && x.Text == text)) return false;
+        if (recent.Any(x => x.Channel == channel && x.Speaker == speaker && x.Text == text))
+        {
+            if (consent == recordingSession) Skipped(channel, text, "duplicate");
+            return false;
+        }
         if (recent.Count == 32) recent.Dequeue();
         recent.Enqueue((channel, speaker, text, now));
 
         var terms = RaidLanguage.RelevantTerms(text);
         var source = settings.EffectiveSource;
-        var context = JapaneseChat.NeedsContext(source, text, terms) ? memory.Snapshot(channel, now) : [];
-        incoming.Enqueue(new(channel, speaker, new(Direction.Incoming, text, settings.ReadLanguage,
-            context, terms, source), now, logKind));
-        memory.RememberIncoming(channel, text, now);
+        int excluded = 0;
+        var context = JapaneseChat.NeedsContext(source, text, terms)
+            ? memory.Snapshot(channel, now, recordingSession, out excluded) : [];
+        var job = new Job(channel, speaker, new(Direction.Incoming, text, settings.ReadLanguage,
+            context, terms, source), now, logKind);
+        incoming.Enqueue(consent == recordingSession ? Observe(job, excluded) : job);
+        memory.RememberIncoming(channel, text, now, consent);
         return true;
     }
 
@@ -111,25 +181,35 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     {
         if (disposed) return;
         if (listing != null)
+        {
+            if (recorder != null && description.Length <= 1000 && ChatText.IsSafeLocal(description))
+                Skipped(ChatChannel.PartyFinder, description, "listing_pending");
             chat.ShowError("A Party Finder translation is already pending.");
+        }
         else if (description.Length > 1000 || !ChatText.IsSafeLocal(description))
             chat.ShowError("Cannot read this Party Finder description.");
         else
         {
             if (recruiter.Length > 100 || !ChatText.IsSafeLocal(recruiter))
                 recruiter = ChatChannel.PartyFinder.Label();
-            listing = new(ChatChannel.PartyFinder, recruiter, new(Direction.Incoming, description,
-                settings.ReadLanguage, [], RaidLanguage.RelevantTerms(description)), clock.GetTimestamp());
+            listing = Observe(new(ChatChannel.PartyFinder, recruiter, new(Direction.Incoming, description,
+                settings.ReadLanguage, [], RaidLanguage.RelevantTerms(description)), clock.GetTimestamp()));
         }
     }
 
     // Only the /tl handler may enqueue an outgoing job. Reserve a priority slot
     // so a burst of incoming messages cannot displace or duplicate a command.
-    public bool Outgoing(ChatChannel destination, string text)
+    public bool Outgoing(ChatChannel destination, string text) => Outgoing(destination, text, text);
+
+    internal bool Outgoing(ChatChannel destination, string text, string original)
     {
         if (disposed) return false;
         if (HasOutgoing)
+        {
+            if (recorder != null && destination.CanSend() && ChatText.IsSafeOutgoing(text))
+                Skipped(destination, text, "outgoing_pending", Direction.Outgoing);
             chat.ShowError("Another /tl is pending. This command was skipped.");
+        }
         else if (!destination.CanSend())
             chat.ShowError("Unsupported chat channel. Nothing was sent.");
         else if (!ChatText.IsSafeOutgoing(text))
@@ -137,8 +217,9 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         else
         {
             var now = clock.GetTimestamp();
-            outgoing = new(destination, null, new(Direction.Outgoing, text, settings.WriteLanguage,
-                memory.Snapshot(destination, now), RaidLanguage.RelevantTerms(text)), now);
+            outgoing = Observe(new(destination, null, new(Direction.Outgoing, text, settings.WriteLanguage,
+                memory.Snapshot(destination, now, recordingSession, out int excluded), RaidLanguage.RelevantTerms(text)), now), excluded);
+            if (outgoing.Trace != null) outgoing.Trace.SetOriginal(original);
             return true;
         }
         return false;
@@ -146,6 +227,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
 
     public void CancelOutgoing()
     {
+        outgoing?.Trace?.Finish("cancelled", "destination_changed");
         outgoing?.Call?.Cancel();
         outgoing = null;
     }
@@ -182,6 +264,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         {
             incoming.Dequeue();
             if (!Expired(first)) Deliver(first, first.Result!);
+            else first.Trace?.Finish("expired");
         }
     }
 
@@ -210,6 +293,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
                 {
                     call.Cancel();
                     job.Result = new(null, TranslationFailure.Timeout);
+                    job.Trace?.Ready(null, null, null);
                 }
                 continue;
             }
@@ -220,6 +304,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
             if (call.Cancelled) continue;
 
             var result = call.Work.GetAwaiter().GetResult();
+            if (job.Trace != null) job.Trace.Attempts[^1].Failure = result.Error;
             if (result.RateLimit is { } retry)
             {
                 backoff.Limit(retry);
@@ -227,17 +312,19 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
                 if (job.Automatic && job.Retries < MaxIncomingRetries &&
                     backoff.Remaining < Lifetime - clock.GetElapsedTime(job.Created))
                 {
+                    if (job.Trace != null) job.Trace.Attempts[^1].Retried = true;
                     job.Retries++;
                     continue;
                 }
             }
             else if (result.Text != null) backoff.Success();
 
+            if (result.Error != null) job.Trace?.Ready(null, null, null);
             if (Expired(job)) continue;
             job.Result = result;
             if (result.Error == null)
             {
-                job.Result = Checked(job, result.Text);
+                job.Result = Checked(job, result.Text, "api");
                 if (job.Result.Error == null) memory.Store(job.Key, result.Text!);
             }
         }
@@ -248,7 +335,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (job.Result != null || job.Call != null || Expired(job)) return;
         if ((job.Local ?? memory.Find(job.Key)) is string reused)
         {
-            job.Result = Checked(job, reused);
+            job.Result = Checked(job, reused, job.Local != null ? "local_dictionary" : "session_cache");
             return;
         }
 
@@ -257,7 +344,11 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         {
             // A long Retry-After must not strand ready lines or cause an early retry.
             if (remaining >= Lifetime - clock.GetElapsedTime(job.Created))
+            {
                 job.Result = new(null, TranslationFailure.RateLimit);
+                job.Trace?.Ready(null, null, null);
+            }
+            else job.Trace?.Waiting();
             return;
         }
 
@@ -272,12 +363,16 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         }
         int limit = job.Request.Direction == Direction.Outgoing ? 1 : MaxConcurrentIncoming;
         if (count >= limit) return;
-        job.Call = new(translator, job.Request, clock.GetTimestamp());
+        job.Call = new(translator, job.Request, clock.GetTimestamp(), job.Trace?.Start());
         active.Add(job);
     }
 
-    private static TranslationResult Checked(Job job, string? text) =>
-        Validate(job, text) is { } error ? new(null, error) : new(text, null);
+    private static TranslationResult Checked(Job job, string? text, string source)
+    {
+        var error = Validate(job, text);
+        job.Trace?.Ready(source, text, error);
+        return error != null ? new(null, error) : new(text, null);
+    }
 
     private static string? Validate(Job job, string? result)
     {
@@ -300,11 +395,13 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     {
         var incomingJob = job.Request.Direction == Direction.Incoming;
         var expired = Expired(job);
+        if (expired) job.Trace?.Finish("expired");
         if (expired && incomingJob && job.Channel != ChatChannel.PartyFinder) return;
         var result = outcome.Text;
         var reason = expired ? "Translation expired." : outcome.Error;
         if (reason != null || result == null)
         {
+            job.Trace?.Finish(job.Trace.ValidationError != null ? "rejected" : "failed", reason);
             if (!incomingJob)
                 chat.ShowError($"/tl to {job.Channel.Label()}: {reason} Nothing was sent.");
             else if (job.Channel == ChatChannel.PartyFinder)
@@ -319,17 +416,44 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
 
         if (incomingJob)
         {
-            chat.ShowLocal(new(job.Channel, job.Speaker!, job.Request.Text, result, job.LogKind));
+            var line = new LocalTranslation(job.Channel, job.Speaker!, job.Request.Text, result, job.LogKind);
+            if (chat is IVerifiedChatPort adapter)
+            {
+                if (!adapter.TryShowLocal(line))
+                {
+                    job.Trace?.Finish("cancelled", "session_ended");
+                    return;
+                }
+            }
+            else chat.ShowLocal(line);
+            job.Trace?.Finish("displayed");
             return;
         }
-        try { chat.SendExplicit(job.Channel, result); }
-        catch (Exception) { chat.ShowError("Chat submission failed or is uncertain. Check chat. No retry."); }
+        try
+        {
+            if (chat is IVerifiedChatPort adapter)
+            {
+                if (!adapter.TrySendExplicit(job.Channel, result))
+                {
+                    job.Trace?.Finish("cancelled", "destination_changed");
+                    return;
+                }
+            }
+            else chat.SendExplicit(job.Channel, result);
+            job.Trace?.Finish("submitted");
+        }
+        catch (Exception)
+        {
+            job.Trace?.Finish("submission_uncertain");
+            chat.ShowError("Chat submission failed or is uncertain. Check chat. No retry.");
+        }
     }
 
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
+        if (recorder != null) EndTraces("cancelled");
         foreach (var job in active) job.Call!.Cancel();
         active.Clear();
         incoming.Clear();

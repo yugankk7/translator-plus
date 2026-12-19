@@ -702,6 +702,74 @@ foreach (string change in new[] { "member", "party", "character", "zone", "logou
     }
     Check(sent.Count == priorSends && errors.Count == priorErrors, $"no stale send or notice after {change}");
 }
+// Saving only recording preferences must preserve active requests and cached routes.
+Check(!originalSettings!.TranslationImprovementMode && !upgraded!.TranslationImprovementMode,
+    "recording is off after upgrade");
+var recordingConfig = Directory.CreateTempSubdirectory("TLPlusAdapter-");
+try
+{
+    var saved = new Settings { Enabled = true, ProtectedKey = [1, 2, 3] };
+    var recordingPlugin = Mock.Of<IDalamudPluginInterface>((method, parameters) =>
+    {
+        if (method == "get_UiBuilder") return ui;
+        if (method == "get_ConfigDirectory") return recordingConfig;
+        if (method == "SavePluginConfig") saved = (Settings)parameters[0]!;
+        return saved;
+    });
+    Settings Toggle(bool on) => new()
+    {
+        Enabled = true, ProtectedKey = saved.ProtectedKey, TranslationImprovementMode = on
+    };
+    var gate = new Translator { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+    var submissions = new List<string>();
+    int routeChecks = 0;
+    bool switchChannel = false;
+    using var instance = new Plugin(recordingPlugin, commands, framework, chat, player, party, client,
+        submissions.Add, gate, readSelection: () => switchChannel && ++routeChecks > 1 ? new(1, 1, -2) : cwls);
+    command!.Handler("/tl", "prior");
+    await Pump(() => gate.Count == 1);
+    Check(instance.Recorder == null && !recordingConfig.EnumerateFileSystemInfos().Any(), "disabled zero writes");
+    instance.Save(Toggle(true));
+    Check(JsonConvert.DeserializeObject<Settings>(JsonConvert.SerializeObject(saved))!.TranslationImprovementMode,
+        "recording preference persists");
+    var writer = instance.Recorder!;
+    gate.Gate.SetResult("こんにちは");
+    gate.Gate = null;
+    await Pump(() => submissions.Count == 1);
+    command.Handler("/tl", "prior");
+    switchChannel = true;
+    await Pump(() => { routeChecks = 0; return errors.Last().Contains("Destination changed"); });
+    Check(submissions.Count == 1 && gate.Count == 1, "toggle kept pending command and cache");
+    switchChannel = false;
+    loggedIn = false;
+    tick!(framework);
+    await Pump(() => writer.Saved == 1);
+    loggedIn = true;
+    Incoming(XivChatType.Party, body: "離席");
+    tick!(framework);
+    instance.Save(Toggle(false));
+    await writer.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+    Check(writer.Saved == 2 && writer.Dropped == 0, "logout then disable drained records");
+    Incoming(XivChatType.Party, body: "離席します");
+    tick!(framework);
+    instance.Save(Toggle(true));
+    var onUnload = instance.Recorder!;
+    Incoming(XivChatType.Party, body: "離席しますね");
+    tick!(framework);
+    instance.Dispose();
+    await onUnload.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+    Check(onUnload.Saved == 1, "plugin disposal flushes without another game tick");
+    var data = string.Join("\n", recordingConfig.EnumerateFiles("*.jsonl.gz", SearchOption.AllDirectories).Select(file =>
+    {
+        using var gzip = new System.IO.Compression.GZipStream(file.OpenRead(), System.IO.Compression.CompressionMode.Decompress);
+        using var reader = new StreamReader(gzip);
+        return reader.ReadToEnd();
+    }));
+    Check(data.Contains("\"outcome\":\"cancelled\"") && !data.Contains("\"outcome\":\"submitted\"") &&
+        !data.Contains("Other Player") && !data.Contains("My Name") && !data.Contains("ProtectedKey"),
+        "final delivery veto recorded without identities or protected credentials");
+}
+finally { recordingConfig.Delete(true); }
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 
 sealed class Translator : ITranslator

@@ -4,19 +4,29 @@ namespace TLPlus.Core;
 // character, party and location snapshot. Disposing it discards both stores.
 internal sealed class SessionMemory(TimeProvider clock, TranslationSettings settings)
 {
-    private readonly Dictionary<ChatChannel, Queue<(long At, string Text)>> context = [];
+    private readonly Dictionary<ChatChannel, Queue<(long At, string Text, Guid Recording)>> context = [];
     private readonly Dictionary<Key, (long At, string Text)> cache = [];
     internal sealed record Key(ChatChannel Channel, Direction Direction, string Source, string Target,
         string Text, string Context);
 
-    public string[] Snapshot(ChatChannel channel, long now)
+    public string[] Snapshot(ChatChannel channel, long now, Guid recording, out int excluded)
     {
+        excluded = 0;
         if (!context.TryGetValue(channel, out var lines)) return [];
         Trim(lines, now);
-        return lines.Select(line => line.Text).ToArray();
+        // A General-tab visibility check can admit an older line after a newer one.
+        // Record consent by position, without changing the live snapshot or cache key.
+        var snapshot = new string[lines.Count];
+        int index = 0;
+        foreach (var line in lines)
+        {
+            if (recording != line.Recording) excluded |= 1 << index;
+            snapshot[index++] = line.Text;
+        }
+        return snapshot;
     }
 
-    private void Trim(Queue<(long At, string Text)> lines, long now)
+    private void Trim(Queue<(long At, string Text, Guid Recording)> lines, long now)
     {
         while (lines.TryPeek(out var line) && clock.GetElapsedTime(line.At, now).TotalMinutes >= 2)
             lines.Dequeue();
@@ -30,13 +40,13 @@ internal sealed class SessionMemory(TimeProvider clock, TranslationSettings sett
                 cache.Remove(key);
     }
 
-    public void RememberIncoming(ChatChannel channel, string text, long now)
+    public void RememberIncoming(ChatChannel channel, string text, long now, Guid recording)
     {
         // Broader input coverage does not broaden the user's context permission.
         if (!channel.CanSend() || (channel != ChatChannel.Party && !settings.AdditionalContext)) return;
         if (!context.TryGetValue(channel, out var lines)) context[channel] = lines = new();
         if (lines.Count == 6) lines.Dequeue();
-        lines.Enqueue((now, text));
+        lines.Enqueue((now, text, recording));
     }
 
     // ChatText rejects newlines, so this preserves exact message boundaries.

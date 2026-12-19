@@ -14,6 +14,7 @@ public sealed class Settings : IPluginConfiguration
 {
     public int Version { get; set; } = 1;
     public bool Enabled;
+    public bool TranslationImprovementMode;
     public int Accent;
     public TranslationSettings Translation = new();
     public byte[]? ProtectedKey;
@@ -78,17 +79,24 @@ internal sealed class OpenAiModelPicker
 internal sealed class SettingsWindow : M3ShellWindow
 {
     private readonly Action<Settings> save;
+    private readonly Func<RecordingWriter?> recorder;
+    private readonly Func<string> recordingFolder;
+    private bool improvement;
+    private Task<bool>? opening;
     private int accent;
     private static readonly uint[] Colors = [0x4285D4, 0x935ACD, 0x009688, 0xDB6257];
 
-    public SettingsWindow(Action<Settings> save)
+    public SettingsWindow(Action<Settings> save, Func<RecordingWriter?> recorder, Func<string> recordingFolder)
         : base("TL+ settings", "tlplus", "TL+", "TL+", new(820, 600),
             new WindowSizeConstraints { MinimumSize = new(520, 380), MaximumSize = new(4096, 4096) })
     {
         this.save = save;
+        this.recorder = recorder;
+        this.recordingFolder = recordingFolder;
         AddPage(new("general", "General", FontAwesomeIcon.Cog, "", "Translation and OpenAI access", General));
         AddPage(new("incoming", "Incoming", FontAwesomeIcon.ArrowDown, "", "Choose which messages to read", Incoming));
         AddPage(new("outgoing", "Outgoing", FontAwesomeIcon.ArrowUp, "", "Translate and send with /tl", Outgoing));
+        AddPage(new("recording", "Recording", FontAwesomeIcon.Database, "", "Translation improvement", Recording));
         AddPage(new("appearance", "Appearance", FontAwesomeIcon.Palette, "", "Customize TL+", Appearance));
     }
 
@@ -106,6 +114,7 @@ internal sealed class SettingsWindow : M3ShellWindow
         ApplyAccent();
         var options = current.Translation;
         enabled = current.Enabled;
+        improvement = current.TranslationImprovementMode;
         protectedKey = current.ProtectedKey;
         additionalContext = options.AdditionalContext;
         scope = (int)options.Scope;
@@ -134,6 +143,7 @@ internal sealed class SettingsWindow : M3ShellWindow
         {
             M3Widgets.RowSwitch("Enable TL+", ref enabled,
                 "Selected messages and recent Party text go to OpenAI. API fees may apply.");
+            if (recorder() is { Stopped: false }) ImGui.TextWrapped("Recording enabled • Chat content is saved locally.");
             M3Widgets.RowCombo("OpenAI model", ref model.Index, model.Labels);
         }
         using (M3Card.Begin("access", "OpenAI access", FontAwesomeIcon.Key))
@@ -194,6 +204,55 @@ internal sealed class SettingsWindow : M3ShellWindow
         Actions();
     }
 
+    private void Recording()
+    {
+        using (M3Card.Begin("improvement", "Local recordings", FontAwesomeIcon.Database))
+        {
+            M3Widgets.RowSwitch("Translation Improvement Mode", ref improvement,
+                "Save to apply. Records chat content, context, API results and outgoing messages locally.");
+            ImGui.TextWrapped("Private tells are excluded. Names and personal details may remain. " +
+                "Recordings are compressed, unencrypted and never uploaded automatically. " +
+                "Up to 250 MiB or 30 days, cleaned up on writes.");
+            var active = recorder();
+            bool running = active is { Stopped: false };
+            ImGui.TextWrapped(running ? "● Recording enabled" :
+                active is { Completion.IsCompleted: false } ? "Recording stopped • Flushing" : "Recording off");
+            if (improvement && !enabled) ImGui.TextWrapped("Recording requires TL+ to be enabled.");
+            if (active != null)
+            {
+                ImGui.TextWrapped($"Saved {active.Saved:N0} records ({active.Written / 1024.0:N1} KiB)  •  " +
+                    $"Buffered {active.Buffered / 1024.0:N1} KiB  •  Dropped {active.Dropped:N0}");
+                if (active.LastFlush != 0)
+                    ImGui.TextWrapped($"Last flush {DateTimeOffset.FromUnixTimeSeconds(active.LastFlush).LocalDateTime:G}");
+                if (active.Dropped > 0)
+                    ImGui.TextWrapped("Some records could not be saved. Check disk space and folder permissions.");
+                if (running && M3Widgets.Button("flush", "Flush now")) active.Flush();
+            }
+            if (M3Widgets.Button("folder", "Open recording folder") && opening is not { IsCompleted: false })
+            {
+                try
+                {
+                    string path = recordingFolder();
+                    opening = Task.Run(() =>
+                    {
+                        try
+                        {
+                            if (!Directory.Exists(path)) return false;
+                            using var process = System.Diagnostics.Process.Start(
+                                new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+                            return true;
+                        }
+                        catch (Exception) { return false; }
+                    });
+                }
+                catch (Exception) { opening = Task.FromResult(false); }
+            }
+            if (opening is { IsCompletedSuccessfully: true, Result: false })
+                ImGui.TextWrapped("Cannot open the folder. It is created on the first successful flush.");
+        }
+        Actions();
+    }
+
     private void ApplyAccent() => M3.Settings.UiAccentColor = M3ColorMath.FromRgb(Colors[accent]);
 
     private void Appearance()
@@ -240,6 +299,7 @@ internal sealed class SettingsWindow : M3ShellWindow
             save(new Settings
             {
                 Accent = accent,
+                TranslationImprovementMode = improvement,
                 Enabled = enabled && !forget,
                 ProtectedKey = secret,
                 Translation = new(read.Trim(), write.Trim(), model.ModelId,

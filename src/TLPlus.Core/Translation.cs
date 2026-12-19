@@ -95,7 +95,8 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
     public static bool ValidKey(string? value) => !string.IsNullOrWhiteSpace(value) &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
-    private const string Instructions = """
+    internal const int OutputLimit = 500;
+    internal const string Instructions = """
         Translate only the source field into the target language. Output one chat line with no commentary.
         The speaker plays FFXIV but can be talking about anything. Never continue the conversation,
         give advice, answer a question, or invent a game event, name, direction, mechanic or assignment.
@@ -114,7 +115,10 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
         Never produce a game command or initiate an action.
         """;
 
-    public async Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct)
+    public Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct) =>
+        TranslateAsync(request, ct, null);
+
+    internal async Task<string> TranslateAsync(TranslationRequest request, CancellationToken ct, RecordedAttempt? attempt)
     {
         var key = apiKey();
         if (!ValidKey(key)) throw new CryptographicException("OpenAI key not configured.");
@@ -135,32 +139,71 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
             instructions = Instructions,
             input,
             store = false,
-            max_output_tokens = 500
+            max_output_tokens = OutputLimit
         });
+        attempt?.Sending(model);
         using var response = await http.SendAsync(message, ct).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.TooManyRequests)
-            throw new RateLimitException(response.Headers.RetryAfter);
+        attempt?.Received((int)response.StatusCode, response.Content.Headers.ContentLength);
         if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"Translation API HTTP {(int)response.StatusCode}.", null, response.StatusCode);
-        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
-        var root = doc.RootElement;
-        if (root.GetProperty("status").GetString() != "completed")
-            throw new InvalidOperationException("Translation did not complete.");
-        string? translation = null;
-        foreach (var item in root.GetProperty("output").EnumerateArray())
         {
-            if (item.GetProperty("type").GetString() == "reasoning") continue;
-            if (translation != null || item.GetProperty("type").GetString() != "message" ||
-                (item.TryGetProperty("status", out var status) && status.GetString() != "completed"))
-                throw new InvalidOperationException("Unexpected response item.");
-            var content = item.GetProperty("content");
-            if (content.GetArrayLength() != 1 || content[0].GetProperty("type").GetString() != "output_text")
-                throw new InvalidOperationException("Ambiguous translation response.");
-            translation = content[0].GetProperty("text").GetString()
-                ?? throw new InvalidOperationException("Missing translation text.");
+            if (attempt != null)
+            {
+                // SendAsync already buffered the response. Failure to inspect it must not affect retries.
+                try
+                {
+                    var errorBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    using var error = JsonDocument.Parse(errorBody);
+                    var retryAfter = response.Headers.RetryAfter;
+                    var delay = retryAfter?.Delta ?? retryAfter?.Date - DateTimeOffset.UtcNow;
+                    attempt.Publish("http_error", error, errorBody.Length, delay?.TotalMilliseconds);
+                }
+                catch (Exception) { attempt.Publish("http_error_unreadable"); }
+            }
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                throw new RateLimitException(response.Headers.RetryAfter);
+            throw new HttpRequestException($"Translation API HTTP {(int)response.StatusCode}.", null, response.StatusCode);
         }
-        if (translation == null || !ChatText.IsSafeLocal(translation))
-            throw new InvalidOperationException("Invalid translation response.");
-        return translation.Trim();
+
+        var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(body);
+        string parser = "invalid_structure";
+        try
+        {
+            var root = doc.RootElement;
+            if (root.GetProperty("status").GetString() != "completed")
+            {
+                parser = "response_not_completed";
+                throw new InvalidOperationException("Translation did not complete.");
+            }
+            string? translation = null;
+            foreach (var item in root.GetProperty("output").EnumerateArray())
+            {
+                if (item.GetProperty("type").GetString() == "reasoning") continue;
+                if (translation != null || item.GetProperty("type").GetString() != "message" ||
+                    (item.TryGetProperty("status", out var status) && status.GetString() != "completed"))
+                {
+                    parser = translation != null ? "multiple_messages" : "unexpected_output_item";
+                    throw new InvalidOperationException("Unexpected response item.");
+                }
+                var content = item.GetProperty("content");
+                if (content.GetArrayLength() != 1 || content[0].GetProperty("type").GetString() != "output_text")
+                {
+                    parser = content.GetArrayLength() != 1 ? "unexpected_content_count" : "unexpected_content_type";
+                    throw new InvalidOperationException("Ambiguous translation response.");
+                }
+                parser = "missing_translation_text";
+                translation = content[0].GetProperty("text").GetString()
+                    ?? throw new InvalidOperationException("Missing translation text.");
+                parser = "invalid_structure";
+            }
+            if (translation == null || !ChatText.IsSafeLocal(translation))
+            {
+                parser = translation == null ? "missing_translation_text" : "invalid_translation_text";
+                throw new InvalidOperationException("Invalid translation response.");
+            }
+            parser = "accepted";
+            return translation.Trim();
+        }
+        finally { attempt?.Publish(parser, doc, body.Length); }
     }
 }

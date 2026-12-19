@@ -14,7 +14,7 @@ internal sealed class TranslationCall : IDisposable
     public readonly long Started;
     public bool Cancelled { get; private set; }
 
-    public TranslationCall(ITranslator translator, TranslationRequest request, long started)
+    public TranslationCall(ITranslator translator, TranslationRequest request, long started, RecordedAttempt? attempt)
     {
         Started = started;
         var token = stop.Token;
@@ -23,14 +23,23 @@ internal sealed class TranslationCall : IDisposable
             try
             {
                 token.ThrowIfCancellationRequested();
-                return new TranslationResult(await translator.TranslateAsync(request, token).ConfigureAwait(false), null);
+                var text = attempt != null && translator is OpenAiTranslator api
+                    ? await api.TranslateAsync(request, token, attempt).ConfigureAwait(false)
+                    : await translator.TranslateAsync(request, token).ConfigureAwait(false);
+                attempt?.Publish("translator_result");
+                return new TranslationResult(text, null);
             }
             catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.TooManyRequests)
             {
+                attempt?.Publish("rate_limit");
                 var retry = (error as RateLimitException)?.RetryAfter ?? new RetryConditionHeaderValue(TimeSpan.Zero);
                 return new TranslationResult(null, TranslationFailure.Describe(error), retry);
             }
-            catch (Exception error) { return new TranslationResult(null, TranslationFailure.Describe(error)); }
+            catch (Exception error)
+            {
+                attempt?.Publish(error is System.Text.Json.JsonException ? "invalid_json" : "request_failed");
+                return new TranslationResult(null, TranslationFailure.Describe(error));
+            }
         });
     }
 

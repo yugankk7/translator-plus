@@ -44,6 +44,10 @@
 
 - v1.1.0 adds a Translate action to Party Finder descriptions and uses each original log type for incoming chat colors. Verify the menu, local-only delivery, colors and tab filtering in Windows. Keep the recruiter field local and Party Finder text separate from chat context.
 
+## Local diagnostic recordings (development)
+
+[Translation Improvement Mode](docs/recordings.md) is a separate opt-in diagnostic feature. It stores unverified evidence for manual review, excludes tells and creates no persistent translation dictionary. The following Phase 3 restrictions concern future learning and reuse.
+
 ## Phase 3 design only — blocked on validation
 
 No collection, persistent storage or automatic learning is enabled in v0.3.1. Before implementing it, record successful Windows Party, inbound, route cancellation, CWLS, distribution, context isolation and bilingual quality checks. Include negative and adversarial cases. Keep raw player messages, keys, logs and player identities out of the test record.

@@ -90,7 +90,7 @@ internal static partial class RaidLanguage
     public static bool PreservesAssignments(string source, string translation) =>
         Tokens(source).SequenceEqual(Tokens(translation), StringComparer.OrdinalIgnoreCase);
 
-    private static IEnumerable<string> Tokens(string text)
+    internal static IEnumerable<string> Tokens(string text)
     {
         var normalized = text.Normalize(NormalizationForm.FormKC);
         foreach (Match match in Token().Matches(normalized))

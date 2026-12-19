@@ -11,7 +11,7 @@ namespace TLPlus;
 internal sealed class GeneralTab(Func<string?> read)
 {
     private sealed record Candidate(XivChatType Kind, ChatChannel Channel, string Speaker, string Text,
-        string Match, int Before, long Created);
+        string Match, int Before, long Created, Guid Recording);
 
     private readonly List<Candidate> pending = [];
     private Candidate? beforePrint;
@@ -58,12 +58,12 @@ internal sealed class GeneralTab(Func<string?> read)
         return matches;
     }
 
-    public void Before(XivChatType kind, ChatChannel channel, string speaker, string text)
+    public void Before(XivChatType kind, ChatChannel channel, string speaker, string text, Guid recording = default)
     {
         beforePrint = null;
         if (pending.Count >= TranslationEngine.IncomingQueueCapacity || Lines() is not { } lines) return;
         string match = Compact(text);
-        beforePrint = new(kind, channel, speaker, text, match, Count(lines, match), Environment.TickCount64);
+        beforePrint = new(kind, channel, speaker, text, match, Count(lines, match), Environment.TickCount64, recording);
     }
 
     public void After(XivChatType kind, string speaker, string text)
@@ -91,7 +91,7 @@ internal sealed class GeneralTab(Func<string?> read)
             bool ambiguous = pending.Any(other => other.Match == item.Match &&
                 (other.Kind != item.Kind || other.Speaker != item.Speaker));
             pending.RemoveAll(other => other.Match == item.Match);
-            if (!ambiguous) engine.Incoming(item.Channel, item.Speaker, item.Text, (ushort)item.Kind);
+            if (!ambiguous) engine.Incoming(item.Channel, item.Speaker, item.Text, (ushort)item.Kind, item.Recording);
             i = 0;
         }
     }
