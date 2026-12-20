@@ -28,17 +28,77 @@ internal static partial class RecordingJson
     [GeneratedRegex(@"[\w.+-]+@[\w.-]+\.\w+", RegexOptions.NonBacktracking, 100)]
     private static partial Regex Email();
 
+    // TextValue retains the visible PF label. The model can echo the name
+    // without the link icon or label. Do not infer names from arbitrary prose.
+    [GeneratedRegex(@"(?:Looking for Party|Party Finder|パーティー?募集|パーティー?ファインダー)[ 　]*[(（][ 　]*(?<player>[a-z][a-z'-]{1,19}[ 　]+[a-z][a-z'-]{1,19})(?<world>[ 　]*[@＠\ue000-\uf8ff][a-z]{1,32})?[ 　]*[)）]",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 100)]
+    private static partial Regex PartyFinderLabel();
+
     private sealed class Filter
     {
         public bool Redacted;
+        private HashSet<string>? players;
+
+        // Collect first, including from late attempts, so earlier fields and
+        // unlabelled echoes get the same treatment. Never retain across records.
+        public Filter(TranslationTrace trace)
+        {
+            Scan(trace.Original);
+            Scan(trace.Input.Text);
+            foreach (var line in trace.Input.Context) Scan(line);
+            Scan(trace.Candidate);
+            foreach (var attempt in trace.Attempts)
+            {
+                if (attempt.Data.Response is not { } response) continue;
+                foreach (var item in response.Output)
+                foreach (var part in item.Content)
+                {
+                    Scan(part.Text);
+                    Scan(part.Refusal);
+                }
+            }
+        }
+
+        private void Scan(string? text)
+        {
+            if (text == null || text.AsSpan().IndexOfAny('(', '（') < 0) return;
+            foreach (Match match in PartyFinderLabel().Matches(text))
+            {
+                players ??= new(StringComparer.OrdinalIgnoreCase);
+                players.Add(match.Groups["player"].Value);
+                // Bound replacement work on malicious or malformed output.
+                // As with a regex timeout, the writer discards this record.
+                if (players.Count > 16) throw new InvalidDataException();
+            }
+        }
+
         public string? Clean(string? value)
         {
             if (value == null) return null;
             var clean = Sensitive().Replace(value, "[redacted]");
             if (clean.Contains('@')) clean = Email().Replace(clean, "[redacted]");
+            if (players != null)
+            {
+                clean = PartyFinderLabel().Replace(clean, "Party Finder ([player])");
+                foreach (var player in players)
+                    clean = clean.Replace(player, "[player]", StringComparison.OrdinalIgnoreCase);
+            }
             Redacted |= value != clean;
             return clean;
         }
+    }
+
+    // Advisory only. Repeated names, role labels and kaomoji can be correct.
+    // Strip only the observed game glyph for this comparison, never for display.
+    private static string? ReviewHint(TranslationRequest input, string? candidate)
+    {
+        if (input.Direction != Direction.Incoming || input.SourceLanguage != "Japanese" ||
+            !input.TargetLanguage.Equals("English", StringComparison.OrdinalIgnoreCase) ||
+            candidate == null) return null;
+        const string greeting = "よろしくお願いします";
+        return input.Text.AsSpan().Trim().TrimEnd('\uE034').SequenceEqual(greeting) &&
+            candidate.AsSpan().Trim().TrimEnd('\uE034').SequenceEqual(greeting)
+            ? "possible_untranslated_greeting" : null;
     }
 
     private static JsonElement Get(JsonElement node, string key) =>
@@ -122,7 +182,7 @@ internal static partial class RecordingJson
 
     public static byte[] Serialize(TranslationTrace t)
     {
-        var f = new Filter();
+        var f = new Filter(t);
         var input = t.Input;
         var last = t.Attempts.LastOrDefault()?.Data.Response;
         var original = f.Clean(t.Original ?? input.Text)!;
@@ -170,6 +230,7 @@ internal static partial class RecordingJson
             validation = t.ValidationError == null && t.Candidate == null ? null : new
             {
                 passed = t.ValidationError == null, reason = t.ValidationError,
+                review_hint = ReviewHint(input, candidate),
                 source_tokens = assignments ? RaidLanguage.Tokens(original).ToArray() : null,
                 candidate_tokens = assignments ? RaidLanguage.Tokens(f.Clean(candidate) ?? "").ToArray() : null
             },

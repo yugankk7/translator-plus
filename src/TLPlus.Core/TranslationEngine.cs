@@ -67,7 +67,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         ushort? LogKind = null)
     {
         public readonly SessionMemory.Key Key = SessionMemory.CacheKey(Channel, Request);
-        public readonly string? Local = JapaneseChat.LocalEnglish(Request);
+        public readonly string? Local = JapaneseChat.LocalEnglish(Channel, Request);
         public TranslationCall? Call;
         public TranslationResult? Result;
         public int Retries;
@@ -164,11 +164,14 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (recent.Count == 32) recent.Dequeue();
         recent.Enqueue((channel, speaker, text, now));
 
-        var terms = RaidLanguage.RelevantTerms(text);
+        var terms = RaidLanguage.RelevantTerms(text, out var normalized);
         var source = settings.EffectiveSource;
         int excluded = 0;
         var context = JapaneseChat.NeedsContext(source, text, terms)
             ? memory.Snapshot(channel, now, recordingSession, out excluded) : [];
+        // Extra English hints can consult approved history, never expand it.
+        if (source == "Japanese" && settings.ReadLanguage.Equals("English", StringComparison.OrdinalIgnoreCase))
+            terms = RaidLanguage.EnglishHints(normalized, context, terms);
         var job = new Job(channel, speaker, new(Direction.Incoming, text, settings.ReadLanguage,
             context, terms, source), now, logKind);
         incoming.Enqueue(consent == recordingSession ? Observe(job, excluded) : job);
@@ -192,8 +195,11 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         {
             if (recruiter.Length > 100 || !ChatText.IsSafeLocal(recruiter))
                 recruiter = ChatChannel.PartyFinder.Label();
+            var terms = RaidLanguage.RelevantTerms(description, out var normalized);
+            if (settings.ReadLanguage.Equals("English", StringComparison.OrdinalIgnoreCase))
+                terms = RaidLanguage.EnglishHints(normalized, [], terms);
             listing = Observe(new(ChatChannel.PartyFinder, recruiter, new(Direction.Incoming, description,
-                settings.ReadLanguage, [], RaidLanguage.RelevantTerms(description)), clock.GetTimestamp()));
+                settings.ReadLanguage, [], terms), clock.GetTimestamp()));
         }
     }
 

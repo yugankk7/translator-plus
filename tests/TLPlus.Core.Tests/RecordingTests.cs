@@ -23,7 +23,7 @@ internal static class RecordingTests
     }
 
     private static RecordingWriter Writer(string folder, RecordingOptions? options = null) =>
-        new(new RecordingStore(folder), "1.3.0", options ?? new(), TimeProvider.System);
+        new(new RecordingStore(folder), "1.3.1", options ?? new(), TimeProvider.System);
 
     private static string[] Files(string folder) =>
         Directory.Exists(folder) ? Directory.GetFiles(folder, "*.jsonl.gz", SearchOption.AllDirectories) : [];

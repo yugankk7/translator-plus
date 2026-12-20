@@ -57,11 +57,94 @@ internal static partial class RaidLanguage
         new("かも|たぶん|多分|かな|might|probably", "かも / たぶん / かな = might / probably / wondering. Retain hedging.")
     ];
 
-    public static string[] RelevantTerms(string text)
+    public static string[] RelevantTerms(string text) => RelevantTerms(text, out _);
+
+    public static string[] RelevantTerms(string text, out string normalized)
     {
-        var source = text.Normalize(NormalizationForm.FormKC);
-        return Glossary.Where(entry => entry.Keys.Any(key => Matches(source, key)))
-            .Select(entry => entry.Hint).ToArray();
+        normalized = text.Normalize(NormalizationForm.FormKC);
+        List<string>? selected = null;
+        foreach (var entry in Glossary)
+        {
+            foreach (var key in entry.Keys)
+            {
+                if (!Matches(normalized, key)) continue;
+                (selected ??= []).Add(entry.Hint);
+                break;
+            }
+        }
+        return selected?.ToArray() ?? [];
+    }
+
+    // Restrict kana abbreviations to complete words, e.g. ヒラさん but not ヒラメ.
+    [GeneratedRegex(@"(?<![ァ-ヺー])(?:アムレン|アームズレングス|ナイサイ|ヘタピT(?![A-Za-z0-9])|ヘタピ|タンヒラ|ヒラ)(?![ァ-ヺー])")]
+    private static partial Regex RaidWords();
+
+    [GeneratedRegex(@"絶アレキ(?:サンダー)?(?![ァ-ヺー])")]
+    private static partial Regex Alexander();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9])TEA(?![A-Za-z0-9])")]
+    private static partial Regex TeaAbbreviation();
+
+    [GeneratedRegex(@"(?<![一-鿿々])手を攻撃")]
+    private static partial Regex AttackHand();
+
+    [GeneratedRegex(@"(?<![一-鿿々])断絶(?=来|練習|安定|[^一-鿿々]|$)")]
+    private static partial Regex WormholeCall();
+
+    // A source term is mandatory. Context can disambiguate a mechanic but cannot
+    // independently introduce one. A phase number alone is shared by many fights.
+    private static bool TeaEvidence(string source, IReadOnlyList<string> context)
+    {
+        bool phase = Matches(source, "P3");
+        bool heart = source.Contains("真心");
+        if (Alexander().IsMatch(source) || TeaAbbreviation().IsMatch(source) ||
+            (source.Contains("ナイサイ") && source.Contains("時間停止")) ||
+            (phase && source.Contains("停止") && source.Contains("ヒラ先") && source.Contains("断絶"))) return true;
+        foreach (var line in context)
+        {
+            var recent = line.Normalize(NormalizationForm.FormKC);
+            if (Alexander().IsMatch(recent) || TeaAbbreviation().IsMatch(recent)) return true;
+            phase |= Matches(recent, "P3");
+            heart |= recent.Contains("真心");
+        }
+        return phase && heart;
+    }
+
+    // Add only matching hints, after context selection. A miss reuses the original array.
+    internal static string[] EnglishHints(string source, IReadOnlyList<string> context, string[] terms)
+    {
+        List<string>? extra = null;
+        void Add(string hint)
+        {
+            extra ??= [];
+            if (!extra.Contains(hint)) extra.Add(hint);
+        }
+
+        foreach (var match in RaidWords().EnumerateMatches(source))
+        {
+            var word = source.AsSpan(match.Index, match.Length);
+            var hint = word switch
+            {
+                "アムレン" or "アームズレングス" => "アムレン / アームズレングス = Arm's Length.",
+                "ナイサイ" => "ナイサイ = Nisi. Keep giver, receiver and role labels verbatim.",
+                "ヘタピT" => "ヘタピT = a clumsy tank, often self-deprecating.",
+                "ヘタピ" => "ヘタピ = clumsy or not very good at something.",
+                "タンヒラ" => "タンヒラ = tanks and healers.",
+                "ヒラ" => "ヒラ = healer.",
+                _ => null
+            };
+            if (hint != null) Add(hint);
+        }
+        if (Alexander().IsMatch(source)) Add("絶アレキ = The Epic of Alexander (Ultimate), TEA.");
+        if (AttackHand().IsMatch(source)) Add("手を攻撃 = attack the hand (the target).");
+        bool wormhole = WormholeCall().IsMatch(source) && !source.Contains("通信") && !source.Contains("連絡");
+        bool stasis = source.Contains("時間停止");
+        if ((wormhole || stasis) && TeaEvidence(source, context))
+        {
+            if (wormhole) Add("In TEA, 断絶 = Wormhole Formation.");
+            if (stasis) Add("In TEA, 時間停止 = Temporal Stasis.");
+        }
+        return extra == null ? terms : [.. extra, .. terms];
     }
 
     private static bool Matches(ReadOnlySpan<char> source, string key)

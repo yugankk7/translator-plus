@@ -437,6 +437,7 @@ foreach (var scope in new[] { IncomingScope.General, IncomingScope.AllPlayers })
 }
 ParallelTests.Run();
 await RecordingTests.Run();
+await QualityTests.Run();
 Console.WriteLine("Core queue, safety and mocked Responses API tests passed.");
 
 sealed class Clock : TimeProvider

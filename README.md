@@ -76,6 +76,8 @@ English source mode uses ASCII letters without Japanese script and can match oth
 
 ## Raid translation
 
+The [v1.3.1 development notes and live checklist](docs/quality-v1.3.1.md) cover the Party dictionary, encounter hints and recording safeguards. On incoming Japanese → English Party chat, standalone reassurance such as `どまです！` uses “No worries!” locally. This preserves display order and skips both the session cache and the API. Other channels retain their existing dictionary.
+
 TL+ sends only glossary entries matching the current message. Short incoming Japanese lines without a term match or a recognized reference to earlier chat omit recent context. The glossary covers Japanese raid and Party Finder terms, including spreads, stacks, exact-count enumeration, tower soaks, mitigation, clock positions, loot rules and role assignments. The prompt asks the model to retain uncertainty, questions and tone, and to avoid guessing missing assignments. It distinguishes casual laughter (`w`, `www`) and player address (`さん`) from mechanics.
 
 For Japanese → English, a small set of whole phrases has a built-in translation. For example, `離席します` means “I'll be AFK.” and `もう1飯いけますか？` means “Can we keep going for 1 more food buff?” Standalone `ぽんこつ` and `ポンコツ` use “Klutz” in player chat, while `とんかつ` uses “Tonkatsu (breaded pork cutlet)”. In a longer phrase, the meaning of `ポンコツ` can depend on whether it describes a person or a broken-down object. These whole-phrase matches need no translation request. Their original text remains eligible for later same-channel context. Questions about someone else, negations and longer messages still go through normal translation. These rules do not affect outgoing commands.

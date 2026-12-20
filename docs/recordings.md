@@ -18,6 +18,12 @@ The recorder excludes private tells even when tell translation is on. It ignores
 
 Typed names, identifying details or a quotation of a private conversation can still appear in a message, Party Finder description, context, refusal or translation. Filtering covers common key and token patterns, URLs, email addresses and long digit strings. It can miss unfamiliar formats and obscure some harmless text. `redacted` indicates a filter replacement. It cannot certify anonymity. Context from before activation stays available to the live engine and is excluded from the recorded input. The model itself can still repeat earlier information.
 
+### Visible Party Finder links in v1.3.1
+
+Chat can include an icon and a visible listing label such as `Looking for Party (Example Hero)`. Removing native payloads alone leaves that text intact. During serialization the writer recognizes English and Japanese Party Finder labels with two-part character names. It replaces a matching label with `Party Finder ([player])` and masks the same full name, ignoring letter case, in the recorded event. It scans the source, eligible context, candidate, response text and refusals before writing any of them. This also covers cached candidates when the label is present in the event. Filtering never changes live requests, displays or submissions.
+
+The writer keeps no list of names between events. An isolated name, a partial name, other languages, changes in spacing or spelling, a transliteration or a name repeated from omitted context can escape masking. A matching ordinary phrase may be masked. More than 16 distinct linked names in one event or a filter timeout causes the writer to drop that event. Check the dropped count. Previously saved files remain unchanged.
+
 ## Storage and failure behavior
 
 Files live in `TranslationRecordings/YYYY-MM-DD/` in TL+'s local plugin configuration directory. The day and file time are UTC. Every flush produces an independent UTF-8 JSON Lines GZip stream. Large batches split only at record boundaries. Each file has its own prompt header. A temporary file closes before a same-directory rename to `.jsonl.gz`. Ignore incomplete `.tmp` files. A later write removes stale owned temporary files older than an hour. If a file is damaged, skip it and read the remaining files independently.
@@ -48,6 +54,13 @@ Validate each decompressed line against [recording-v1.schema.json](recording-v1.
 - A `*_ref` beginning with `#/` is a JSON Pointer into the same line. For example, `#/attempts/0/response/output/0/content/0/text` resolves to the first attempt's first text. The validation candidate is in `candidate` or `candidate_ref`. Compare it with the model output to detect whitespace trimming. Validation failures preserve the reason and, for assignment mismatches, both normalized token sequences after privacy filtering.
 - `final.source` distinguishes API, session cache, built-in dictionary and no result. `final.outcome` distinguishes display, submission, uncertain submission, rejection, failure, cancellation, expiration, skipping and recording cutoff. Only successful display or submission has `final.text_ref`. Submission means the checked game call returned successfully. Network delivery and visibility in a filtered chat tab cannot be confirmed.
 - `timing_ms` uses monotonic durations from the engine. Queue is time to first dispatch or reuse. Ready is elapsed time to a result. Ordered wait measures time from ready to the end of an automatic incoming job. Total includes delivery or terminal cancellation. API sums timed HTTP attempts. Backoff tracks observed cooldown and can overlap queue time. These fields should not all be added together. General-tab visibility checks precede acceptance.
+
+### Reading v1.3.1 events
+
+- Standalone Party reassurance uses `final.source = local_dictionary`, an empty attempts array and no request. It still waits for earlier automatic lines.
+- The incoming parser accepts a single terminal LF or CRLF on otherwise valid text. Compare the sanitized `attempts[].response` output with `candidate` and `final.text_ref` for the normalized result. The outgoing parser remains strict.
+- The optional `validation.review_hint` value `possible_untranslated_greeting` marks the observed Japanese greeting copied into an English result, including the case where the game glyph U+E034 was removed. This is a review aid. It never blocks, retries or changes a translation. Other copied text still needs manual review.
+- Use the updated version 1 schema to read both old and new recordings. Older validators with closed property lists will reject rows carrying the new optional hint.
 
 ## Reviewing a dataset
 

@@ -196,6 +196,11 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
                     ?? throw new InvalidOperationException("Missing translation text.");
                 parser = "invalid_structure";
             }
+            // Remove only one terminal line ending on reads. Any remaining CR,
+            // LF or other control must still fail safety checks before Trim().
+            // The recorder projects the original document in the finally block.
+            if (request.Direction == Direction.Incoming && translation != null && translation.EndsWith('\n'))
+                translation = translation.EndsWith("\r\n", StringComparison.Ordinal) ? translation[..^2] : translation[..^1];
             if (translation == null || !ChatText.IsSafeLocal(translation))
             {
                 parser = translation == null ? "missing_translation_text" : "invalid_translation_text";

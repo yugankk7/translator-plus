@@ -58,6 +58,7 @@
           "type": "object", "additionalProperties": false, "required": ["passed"],
           "properties": {
             "passed": {"type": "boolean"}, "reason": {"type": "string"},
+            "review_hint": {"const": "possible_untranslated_greeting"},
             "source_tokens": {"$ref": "#/$defs/strings"}, "candidate_tokens": {"$ref": "#/$defs/strings"}
           }
         },
