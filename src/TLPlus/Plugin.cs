@@ -10,7 +10,7 @@ using TLPlus.Core;
 
 namespace TLPlus;
 
-public sealed class Plugin : IDalamudPlugin, IChatPort
+public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
 {
     private const string Command = "/tl";
     private readonly IDalamudPluginInterface plugin;
@@ -38,6 +38,9 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     private Settings settings;
     private GameSession? session;
     private TranslationEngine? engine;
+    internal RecordingWriter? Recorder { get; private set; }
+    private bool recordingLoggedIn;
+    private string RecordingFolder => Path.Combine(plugin.ConfigDirectory.FullName, "TranslationRecordings");
 
     public Plugin(IDalamudPluginInterface plugin, ICommandManager commands, IFramework framework,
         IChatGui chat, IPlayerState player, IPartyList party, IClientState client, IGameGui gameGui,
@@ -65,7 +68,8 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         this.readParty = readParty ?? (() => PartyRoster.Regular(party));
         this.client = client;
         settings = plugin.GetPluginConfig() as Settings ?? new Settings();
-        window = new SettingsWindow(Save);
+        window = new SettingsWindow(Save, () => Recorder, () => RecordingFolder);
+        ConfigureRecording();
         windows.AddWindow(window);
         registered = commands.AddHandler(Command, new CommandInfo(OnCommand)
         {
@@ -102,8 +106,37 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     internal void Save(Settings value)
     {
         plugin.SavePluginConfig(value);
-        Reset();
+        bool recordingOnly = settings.TranslationImprovementMode != value.TranslationImprovementMode &&
+            settings.Enabled == value.Enabled && settings.Translation == value.Translation &&
+            settings.Accent == value.Accent && ReferenceEquals(settings.ProtectedKey, value.ProtectedKey);
+        if (!recordingOnly) Reset();
         settings = value;
+        ConfigureRecording();
+    }
+
+    private void ConfigureRecording()
+    {
+        if (settings.TranslationImprovementMode && settings.Enabled)
+        {
+            if (Recorder is { Stopped: false }) return;
+            try
+            {
+                Recorder = new RecordingWriter(new RecordingStore(RecordingFolder),
+                    typeof(Plugin).Assembly.GetName().Version!.ToString(3), new(), TimeProvider.System);
+                engine?.SetRecorder(Recorder);
+                recordingLoggedIn = client.IsLoggedIn;
+            }
+            catch (Exception)
+            {
+                Recorder?.Dispose();
+                Recorder = null;
+            }
+        }
+        else
+        {
+            engine?.SetRecorder(null);
+            Recorder?.Dispose();
+        }
     }
 
     private void Reset()
@@ -121,6 +154,12 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
     {
         if (disposed || !framework.IsInFrameworkUpdateThread) return;
         if (session?.Current() == false) Reset();
+        if (Recorder is { Stopped: false })
+        {
+            bool loggedIn = client.IsLoggedIn;
+            if (recordingLoggedIn && !loggedIn) Recorder.Flush();
+            recordingLoggedIn = loggedIn;
+        }
         if (engine is not { } current) return;
         if (current.HasOutgoing && (pendingSelection == null || CurrentSelection() != pendingSelection))
         {
@@ -145,6 +184,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         {
             var translator = translatorOverride ?? new OpenAiTranslator(http, settings.ReadKey, settings.Translation.Model);
             engine = new TranslationEngine(translator, this, settings.Translation, TimeProvider.System);
+            if (Recorder is { Stopped: false }) engine.SetRecorder(Recorder);
         }
         return null;
     }
@@ -182,6 +222,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
             OpenSettings();
             return;
         }
+        string original = arguments;
         arguments = arguments.TrimStart();
         bool preview = arguments.TrimEnd().Equals("--where", StringComparison.OrdinalIgnoreCase);
         if (!preview && arguments.StartsWith("--", StringComparison.Ordinal))
@@ -202,7 +243,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         }
         else if (Prepare(channel) is { } error)
             Error(error);
-        else if (engine!.Outgoing(channel, arguments))
+        else if (engine!.Outgoing(channel, arguments, original))
             pendingSelection = selection;
     }
 
@@ -236,19 +277,22 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         if (speaker == null || speaker.Contains("[TL+]", StringComparison.Ordinal) ||
             speaker.Contains("[CT]", StringComparison.Ordinal) || Prepare(channel) != null) return;
         if (string.IsNullOrWhiteSpace(speaker)) speaker = channel.Label();
-        if (before) general.Before(line.LogKind, channel, speaker, text);
+        if (before) general.Before(line.LogKind, channel, speaker, text, engine!.RecordingSession);
         else if (options.Scope == IncomingScope.General) general.After(line.LogKind, speaker, text);
         else engine!.Incoming(channel, speaker, text, (ushort)line.LogKind);
     }
 
-    void IChatPort.ShowLocal(LocalTranslation line)
+    void IChatPort.ShowLocal(LocalTranslation line) => TryShowLocal(line);
+    bool IVerifiedChatPort.TryShowLocal(LocalTranslation line) => TryShowLocal(line);
+
+    private bool TryShowLocal(LocalTranslation line)
     {
         // Several buffered lines can drain in one update. Verify each one at the point of use.
-        if (disposed || !framework.IsInFrameworkUpdateThread) return;
+        if (disposed || !framework.IsInFrameworkUpdateThread) return false;
         if (session?.Current() != true)
         {
             Reset();
-            return;
+            return false;
         }
         string label = line.Channel.Label();
         string sender = line.Speaker == label ? "" : line.Speaker + ": ";
@@ -256,7 +300,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         {
             string original = line.Channel == ChatChannel.PartyFinder ? line.Original + " || " : "";
             chat.Print($"[TL+][{label}] {sender}{original}{line.Translation}");
-            return;
+            return true;
         }
 
         // Print locally with the original log kind so FFXIV applies its channel color and tab filters.
@@ -269,9 +313,14 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
             Message = system ? $"[TL+][Game] {sender}{line.Translation}" : line.Translation,
             Silent = true
         });
+        return true;
     }
 
-    void IChatPort.SendExplicit(ChatChannel destination, string translation)
+    void IChatPort.SendExplicit(ChatChannel destination, string translation) => TrySendExplicit(destination, translation);
+    bool IVerifiedChatPort.TrySendExplicit(ChatChannel destination, string translation) =>
+        TrySendExplicit(destination, translation);
+
+    private bool TrySendExplicit(ChatChannel destination, string translation)
     {
         if (!registered || !settings.Enabled || !destination.CanSend() ||
             !framework.IsInFrameworkUpdateThread || session?.Current() != true ||
@@ -280,9 +329,10 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
             CurrentSelection() != original)
         {
             Error("Destination changed. Nothing was sent.");
-            return;
+            return false;
         }
         send(ChatAdapter.Command(destination, translation));
+        return true;
     }
 
     void IChatPort.ShowError(string message) => Error(message);
@@ -302,6 +352,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort
         plugin.UiBuilder.OpenConfigUi -= OpenSettings;
         if (registered) commands.RemoveHandler(Command);
         engine?.Dispose();
+        Recorder?.Dispose();
         windows.RemoveAllWindows();
         if (M3.IsInitialized) M3.Dispose();
         http.Dispose();

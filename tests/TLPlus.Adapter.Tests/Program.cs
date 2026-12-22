@@ -195,7 +195,7 @@ var chat = Mock.Of<IChatGui>((method, args) =>
 });
 
 void Incoming(XivChatType kind, string name = "Other Player", XivChatRelationKind relation = XivChatRelationKind.PartyMember,
-    string body = "軽減", bool suppressed = false)
+    string body = "軽減", bool suppressed = false, SeString? richText = null)
 {
     var line = Mock.Of<IHandleableChatMessage>((method, _) => method switch
     {
@@ -203,7 +203,7 @@ void Incoming(XivChatType kind, string name = "Other Player", XivChatRelationKin
         "get_SourceKind" => relation,
         "get_IsHandled" => false,
         "get_Sender" => name == "" ? new SeString(new TextPayload("")) : new SeString(new PlayerPayload(name, 1)),
-        "get_Message" => new SeString(new TextPayload(body)),
+        "get_Message" => richText ?? new SeString(new TextPayload(body)),
         _ => throw new Exception("Unexpected chat access or mutation: " + method)
     });
     before!(line);
@@ -702,6 +702,97 @@ foreach (string change in new[] { "member", "party", "character", "zone", "logou
     }
     Check(sent.Count == priorSends && errors.Count == priorErrors, $"no stale send or notice after {change}");
 }
+// Saving only recording preferences must preserve active requests and cached routes.
+Check(!originalSettings!.TranslationImprovementMode && !upgraded!.TranslationImprovementMode,
+    "recording is off after upgrade");
+var recordingConfig = Directory.CreateTempSubdirectory("TLPlusAdapter-");
+try
+{
+    var saved = new Settings { Enabled = true, ProtectedKey = [1, 2, 3] };
+    var recordingPlugin = Mock.Of<IDalamudPluginInterface>((method, parameters) =>
+    {
+        if (method == "get_UiBuilder") return ui;
+        if (method == "get_ConfigDirectory") return recordingConfig;
+        if (method == "SavePluginConfig") saved = (Settings)parameters[0]!;
+        return saved;
+    });
+    Settings Toggle(bool on) => new()
+    {
+        Enabled = true, ProtectedKey = saved.ProtectedKey, TranslationImprovementMode = on
+    };
+    var gate = new Translator { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+    var submissions = new List<string>();
+    int routeChecks = 0;
+    bool switchChannel = false;
+    using var instance = new Plugin(recordingPlugin, commands, framework, chat, player, party, client,
+        submissions.Add, gate, readSelection: () => switchChannel && ++routeChecks > 1 ? new(1, 1, -2) : cwls);
+    command!.Handler("/tl", "prior");
+    await Pump(() => gate.Count == 1);
+    Check(instance.Recorder == null && !recordingConfig.EnumerateFileSystemInfos().Any(), "disabled zero writes");
+    instance.Save(Toggle(true));
+    Check(JsonConvert.DeserializeObject<Settings>(JsonConvert.SerializeObject(saved))!.TranslationImprovementMode,
+        "recording preference persists");
+    var writer = instance.Recorder!;
+    gate.Gate.SetResult("こんにちは");
+    gate.Gate = null;
+    await Pump(() => submissions.Count == 1);
+    command.Handler("/tl", "prior");
+    switchChannel = true;
+    await Pump(() => { routeChecks = 0; return errors.Last().Contains("Destination changed"); });
+    Check(submissions.Count == 1 && gate.Count == 1, "toggle kept pending command and cache");
+    switchChannel = false;
+    loggedIn = false;
+    tick!(framework);
+    await Pump(() => writer.Saved == 1);
+    loggedIn = true;
+    Incoming(XivChatType.Party, body: "離席");
+    tick!(framework);
+    instance.Save(Toggle(false));
+    await writer.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+    Check(writer.Saved == 2 && writer.Dropped == 0, "logout then disable drained records");
+    Incoming(XivChatType.Party, body: "離席します");
+    tick!(framework);
+    instance.Save(Toggle(true));
+    var onUnload = instance.Recorder!;
+    Incoming(XivChatType.Party, body: "離席しますね");
+    tick!(framework);
+    instance.Dispose();
+    await onUnload.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+    Check(onUnload.Saved == 1, "plugin disposal flushes without another game tick");
+
+    // A native listing payload contributes no text, but its visible label does.
+    var link = new SeString(new TextPayload("募集です"),
+        new PartyFinderPayload(3456789012, PartyFinderPayload.PartyFinderLinkType.NotSpecified),
+        new TextPayload("\uE0BBLooking for Party (Example Hero)"), RawPayload.LinkTerminator);
+    var linkModel = new Translator { Gate = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+    linkModel.Gate.SetResult("Join Example Hero");
+    saved.Translation = new(Scope: IncomingScope.AllPlayers);
+    using (var links = new Plugin(recordingPlugin, commands, framework, chat, player, party, client,
+        submissions.Add, linkModel))
+    {
+        var recording = links.Recorder!;
+        int previous = entries.Count;
+        Incoming(XivChatType.Shout, richText: link);
+        await Pump(() => entries.Count > previous);
+        Check(linkModel.Last!.Text == link.TextValue && link.TextValue.Contains("Example Hero") &&
+            entries.Last().Message.TextValue == "Join Example Hero", "PF link remains intact in live translation");
+        links.Dispose();
+        await recording.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(recording.Saved == 1, "PF Shout recording saved");
+    }
+    var data = string.Join("\n", recordingConfig.EnumerateFiles("*.jsonl.gz", SearchOption.AllDirectories).Select(file =>
+    {
+        using var gzip = new System.IO.Compression.GZipStream(file.OpenRead(), System.IO.Compression.CompressionMode.Decompress);
+        using var reader = new StreamReader(gzip);
+        return reader.ReadToEnd();
+    }));
+    Check(data.Contains("Join [player]") && data.Contains("\"redacted\":true") &&
+        !data.Contains("Example Hero") && !data.Contains("3456789012"), "native PF identity excluded on disk");
+    Check(data.Contains("\"outcome\":\"cancelled\"") && !data.Contains("\"outcome\":\"submitted\"") &&
+        !data.Contains("Other Player") && !data.Contains("My Name") && !data.Contains("ProtectedKey"),
+        "final delivery veto recorded without identities or protected credentials");
+}
+finally { recordingConfig.Delete(true); }
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 
 sealed class Translator : ITranslator

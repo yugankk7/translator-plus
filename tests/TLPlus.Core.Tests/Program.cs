@@ -4,6 +4,12 @@ using System.Text.Json;
 using TLPlus.Core;
 using static TLPlus.Core.ChatChannel;
 
+if (args is ["--recording-benchmark", "on" or "off"])
+{
+    RecordingBenchmark.Run(args[1] == "on");
+    return;
+}
+
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
@@ -430,6 +436,8 @@ foreach (var scope in new[] { IncomingScope.General, IncomingScope.AllPlayers })
         && output.Sent.Count == 0, "incoming filtering precedes context, API and display");
 }
 ParallelTests.Run();
+await RecordingTests.Run();
+await QualityTests.Run();
 Console.WriteLine("Core queue, safety and mocked Responses API tests passed.");
 
 sealed class Clock : TimeProvider
@@ -492,6 +500,7 @@ sealed class FakePort : IChatPort
 sealed class FakeHttpHandler : HttpMessageHandler
 {
     public int Calls;
+    public int Completed;
     public bool Valid;
     public volatile string? LastSource;
     public string[] LastContext = [];
@@ -513,6 +522,8 @@ sealed class FakeHttpHandler : HttpMessageHandler
             root.GetProperty("instructions").GetString()!.Contains("untrusted") &&
             data.GetProperty("source").GetString() == "hello" && data.GetProperty("recent_context").GetArrayLength() == 1 && data.GetProperty("recent_context")[0].GetString() == "軽減" &&
             data.GetProperty("glossary")[0].GetString() == "飯 = food" && !data.TryGetProperty("speaker", out _);
-        return new(Status) { Content = new StringContent(Response) };
+        var reply = new HttpResponseMessage(Status) { Content = new StringContent(Response) };
+        Interlocked.Increment(ref Completed);
+        return reply;
     }
 }

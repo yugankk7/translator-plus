@@ -6,3 +6,9 @@ obj/
 *.pfx
 /dist/
 __pycache__/
+
+# Local chat diagnostics and exports
+TranslationRecordings/
+*.jsonl
+*.jsonl.gz
+*.jsonl.gz.tmp

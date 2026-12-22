@@ -4,4 +4,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TLPlus" />
+    <InternalsVisibleTo Include="TLPlus.Core.Tests" />
+    <InternalsVisibleTo Include="TLPlus.Adapter.Tests" />
+  </ItemGroup>
 </Project>
