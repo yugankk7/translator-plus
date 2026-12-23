@@ -36,6 +36,9 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
     private readonly Func<ChatSelection?> readSelection;
     private ChatSelection? pendingSelection;
     private Settings settings;
+    private LanguageBook book;
+    private string? languageWarning;
+    private readonly Func<Encounter>? readDuty;
     private GameSession? session;
     private TranslationEngine? engine;
     internal RecordingWriter? Recorder { get; private set; }
@@ -44,17 +47,32 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
 
     public Plugin(IDalamudPluginInterface plugin, ICommandManager commands, IFramework framework,
         IChatGui chat, IPlayerState player, IPartyList party, IClientState client, IGameGui gameGui,
-        ICondition conditions, IContextMenu contextMenu)
+        ICondition conditions, IContextMenu contextMenu, IDutyState duty)
         : this(plugin, commands, framework, chat, player, party, client, ECommons.Automation.Chat.SendMessage, null,
-            () => GeneralTab.Read(gameGui), ChatSelection.Read, () => PartyRoster.Read(party, conditions), contextMenu)
+            () => GeneralTab.Read(gameGui), ChatSelection.Read, () => PartyRoster.Read(party, conditions), contextMenu,
+            () => CurrentDuty(client, duty))
     {
+    }
+
+    // Only a valid duty row matching the current territory contributes to Party chat.
+    // Never use the player's location for a clicked listing.
+    private static Encounter CurrentDuty(IClientState client, IDutyState duty)
+    {
+        var territory = duty.ContentFinderCondition.ValueNullable?.TerritoryType.RowId;
+        if (territory != client.TerritoryType) return Encounter.Any;
+        return territory switch
+        {
+            887 => Encounter.TEA, 1238 => Encounter.FRU, 968 => Encounter.DSR,
+            1122 => Encounter.TOP, 733 => Encounter.UCoB, 777 => Encounter.UWU,
+            _ => Encounter.Any
+        };
     }
 
     internal Plugin(IDalamudPluginInterface plugin, ICommandManager commands, IFramework framework,
         IChatGui chat, IPlayerState player, IPartyList party, IClientState client,
         Action<string> send, ITranslator? translatorOverride, Func<string?>? readGeneral = null,
         Func<ChatSelection?>? readSelection = null, Func<PartyRoster>? readParty = null,
-        IContextMenu? contextMenu = null)
+        IContextMenu? contextMenu = null, Func<Encounter>? readDuty = null)
     {
         this.readSelection = readSelection ?? (() => null);
         general = new GeneralTab(readGeneral ?? (() => null));
@@ -68,6 +86,8 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         this.readParty = readParty ?? (() => PartyRoster.Regular(party));
         this.client = client;
         settings = plugin.GetPluginConfig() as Settings ?? new Settings();
+        this.readDuty = readDuty;
+        book = LanguageStorage.Load(settings.LanguageData, out languageWarning);
         window = new SettingsWindow(Save, () => Recorder, () => RecordingFolder);
         ConfigureRecording();
         windows.AddWindow(window);
@@ -101,16 +121,21 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         windows.Draw();
     }
 
-    private void OpenSettings() => window.Open(settings);
+    private void OpenSettings() => window.Open(settings, book, languageWarning);
 
     internal void Save(Settings value)
     {
+        bool languageChanged = settings.LanguageData != value.LanguageData;
+        var warning = languageWarning;
+        var next = languageChanged ? LanguageStorage.Load(value.LanguageData, out warning) : book;
         plugin.SavePluginConfig(value);
-        bool recordingOnly = settings.TranslationImprovementMode != value.TranslationImprovementMode &&
+        bool recordingOnly = !languageChanged && settings.TranslationImprovementMode != value.TranslationImprovementMode &&
             settings.Enabled == value.Enabled && settings.Translation == value.Translation &&
             settings.Accent == value.Accent && ReferenceEquals(settings.ProtectedKey, value.ProtectedKey);
         if (!recordingOnly) Reset();
         settings = value;
+        book = next;
+        languageWarning = warning;
         ConfigureRecording();
     }
 
@@ -183,9 +208,10 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         if (engine == null)
         {
             var translator = translatorOverride ?? new OpenAiTranslator(http, settings.ReadKey, settings.Translation.Model);
-            engine = new TranslationEngine(translator, this, settings.Translation, TimeProvider.System);
+            engine = new TranslationEngine(translator, this, settings.Translation, TimeProvider.System) { Book = book };
             if (Recorder is { Stopped: false }) engine.SetRecorder(Recorder);
         }
+        if (channel == ChatChannel.Party) engine.Duty = readDuty?.Invoke() ?? Encounter.Any;
         return null;
     }
 

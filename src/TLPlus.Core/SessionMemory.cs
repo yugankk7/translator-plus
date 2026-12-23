@@ -7,7 +7,7 @@ internal sealed class SessionMemory(TimeProvider clock, TranslationSettings sett
     private readonly Dictionary<ChatChannel, Queue<(long At, string Text, Guid Recording)>> context = [];
     private readonly Dictionary<Key, (long At, string Text)> cache = [];
     internal sealed record Key(ChatChannel Channel, Direction Direction, string Source, string Target,
-        string Text, string Context);
+        string Text, string Context, Encounter Encounter);
 
     public string[] Snapshot(ChatChannel channel, long now, Guid recording, out int excluded)
     {
@@ -52,7 +52,7 @@ internal sealed class SessionMemory(TimeProvider clock, TranslationSettings sett
     // ChatText rejects newlines, so this preserves exact message boundaries.
     internal static Key CacheKey(ChatChannel channel, TranslationRequest request) =>
         new(channel, request.Direction, request.SourceLanguage, request.TargetLanguage,
-            request.Text, string.Join('\n', request.Context));
+            request.Text, string.Join('\n', request.Context), request.Selection?.Encounter ?? Encounter.Any);
 
     public string? Find(Key key)
     {

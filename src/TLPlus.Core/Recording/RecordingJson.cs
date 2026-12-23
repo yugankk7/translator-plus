@@ -16,7 +16,7 @@ internal static partial class RecordingJson
 
     public static byte[] Header(string version, DateTimeOffset now) => JsonSerializer.SerializeToUtf8Bytes(new
     {
-        type = "header", schema_version = 1, plugin_version = version, created_utc = now,
+        type = "header", schema_version = 2, plugin_version = version, created_utc = now,
         prompts = new { p1 = new { version = "translation-v1", instructions = OpenAiTranslator.Instructions } }
     }, Json);
 
@@ -34,6 +34,10 @@ internal static partial class RecordingJson
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 100)]
     private static partial Regex PartyFinderLabel();
 
+    // Only high-confidence, event-local name cues. Bare prose is ambiguous.
+    [GeneratedRegex(@"(?<![a-zA-Z'-])(?<player>[A-Z][a-zA-Z'-]{1,19}[ 　]+[A-Z][a-zA-Z'-]{1,19})(?:[ 　]*[@＠\ue000-\uf8ff][A-Za-z]{1,32}|(?=[ 　]*(?:さん|様|くん|ちゃん)))", RegexOptions.CultureInvariant, 100)]
+    private static partial Regex TypedPlayer();
+
     private sealed class Filter
     {
         public bool Redacted;
@@ -45,8 +49,13 @@ internal static partial class RecordingJson
         {
             Scan(trace.Original);
             Scan(trace.Input.Text);
+            Scan(trace.Input.ProtectedSource);
             foreach (var line in trace.Input.Context) Scan(line);
             Scan(trace.Candidate);
+            Scan(trace.Display);
+            for (int i = 0; i < trace.Input.Glossary.Count && i < 40; i++)
+                if (((trace.Input.Selection?.PrivateHints ?? 0) & (1UL << i)) != 0)
+                    Scan(trace.Input.Glossary[i]);
             foreach (var attempt in trace.Attempts)
             {
                 if (attempt.Data.Response is not { } response) continue;
@@ -61,8 +70,18 @@ internal static partial class RecordingJson
 
         private void Scan(string? text)
         {
-            if (text == null || text.AsSpan().IndexOfAny('(', '（') < 0) return;
-            foreach (Match match in PartyFinderLabel().Matches(text))
+            // Both name grammars require a space between the two parts. Most
+            // messages contain neither a listing label nor a world or honorific.
+            if (text == null || text.AsSpan().IndexOfAny(' ', '　') < 0) return;
+            if (text.AsSpan().IndexOfAny('(', '（') >= 0) Collect(PartyFinderLabel().Matches(text));
+            if (text.AsSpan().IndexOfAny("@＠さ様くち") >= 0 ||
+                text.AsSpan().IndexOfAnyInRange('\ue000', '\uf8ff') >= 0)
+                Collect(TypedPlayer().Matches(text));
+        }
+
+        private void Collect(MatchCollection matches)
+        {
+            foreach (Match match in matches)
             {
                 players ??= new(StringComparer.OrdinalIgnoreCase);
                 players.Add(match.Groups["player"].Value);
@@ -70,6 +89,14 @@ internal static partial class RecordingJson
                 // As with a regex timeout, the writer discards this record.
                 if (players.Count > 16) throw new InvalidDataException();
             }
+        }
+
+        public string Hint(TranslationRequest input, int index)
+        {
+            if (((input.Selection?.PrivateHints ?? 0) & (1UL << index)) == 0)
+                return Clean(input.Glossary[index])!;
+            Redacted = true;
+            return "[user hint omitted]";
         }
 
         public string? Clean(string? value)
@@ -80,6 +107,7 @@ internal static partial class RecordingJson
             if (players != null)
             {
                 clean = PartyFinderLabel().Replace(clean, "Party Finder ([player])");
+                clean = TypedPlayer().Replace(clean, "[player]");
                 foreach (var player in players)
                     clean = clean.Replace(player, "[player]", StringComparison.OrdinalIgnoreCase);
             }
@@ -89,15 +117,15 @@ internal static partial class RecordingJson
     }
 
     // Advisory only. Repeated names, role labels and kaomoji can be correct.
-    // Strip only the observed game glyph for this comparison, never for display.
+    // Detector includes decorated greetings. This never changes live output.
     private static string? ReviewHint(TranslationRequest input, string? candidate)
     {
         if (input.Direction != Direction.Incoming || input.SourceLanguage != "Japanese" ||
             !input.TargetLanguage.Equals("English", StringComparison.OrdinalIgnoreCase) ||
             candidate == null) return null;
-        const string greeting = "よろしくお願いします";
-        return input.Text.AsSpan().Trim().TrimEnd('\uE034').SequenceEqual(greeting) &&
-            candidate.AsSpan().Trim().TrimEnd('\uE034').SequenceEqual(greeting)
+        return JapaneseChat.Greeting().IsMatch(input.Text.Trim()) &&
+            JapaneseChat.Greeting().IsMatch(candidate.Trim()) && input.Text.Contains("よろしくお願いします") &&
+            candidate.Contains("よろしくお願いします")
             ? "possible_untranslated_greeting" : null;
     }
 
@@ -186,14 +214,16 @@ internal static partial class RecordingJson
         var input = t.Input;
         var last = t.Attempts.LastOrDefault()?.Data.Response;
         var original = f.Clean(t.Original ?? input.Text)!;
+        bool sameSource = t.Original == null && input.ProtectedSource == null;
         var candidate = t.Candidate;
         var candidatePath = candidate != null && candidate == last?.Text
             ? $"#/attempts/{t.Attempts.Count - 1}/response{last.Path}" : null;
         var model = t.Attempts.FirstOrDefault(a => a.Data.Model != null)?.Data.Model;
         bool assignments = t.ValidationError == "Numbers or roles changed.";
+        var display = t.Outcome == "displayed" ? f.Clean(t.Display) : null;
         var row = new
         {
-            type = "translation", schema_version = 1, id = t.Id, session_id = t.Session,
+            type = "translation", schema_version = 2, id = t.Id, session_id = t.Session,
             sequence = t.Sequence, timestamp_utc = t.Timestamp, channel = t.Channel.ToString(),
             direction = input.Direction.ToString(), source_language = f.Clean(input.SourceLanguage),
             target_language = f.Clean(input.TargetLanguage), original,
@@ -203,10 +233,10 @@ internal static partial class RecordingJson
                 max_output_tokens = OpenAiTranslator.OutputLimit,
                 input = new
                 {
-                    source_ref = t.Original == null ? "#/original" : null,
-                    source = t.Original == null ? null : f.Clean(input.Text),
+                    source_ref = sameSource ? "#/original" : null,
+                    source = sameSource ? null : f.Clean(input.ApiSource),
                     recent_context = input.Context.TakeLast(6).Select(f.Clean).ToArray(),
-                    omitted_context_count = t.Omitted, glossary = input.Glossary.Take(40).ToArray()
+                    omitted_context_count = t.Omitted, glossary = Enumerable.Range(0, Math.Min(40, input.Glossary.Count)).Select(i => f.Hint(input, i)).ToArray()
                 }
             },
             attempts = t.Attempts.Select((a, index) => new
@@ -227,6 +257,7 @@ internal static partial class RecordingJson
             },
             candidate = candidatePath == null ? f.Clean(candidate) : null,
             candidate_ref = candidatePath,
+            display,
             validation = t.ValidationError == null && t.Candidate == null ? null : new
             {
                 passed = t.ValidationError == null, reason = t.ValidationError,
@@ -236,8 +267,9 @@ internal static partial class RecordingJson
             },
             final = new
             {
+                dictionary_origin = t.Source == "local_dictionary" ? input.Selection?.LocalOrigin?.ToString() : null,
                 source = t.Source, outcome = t.Outcome, reason = t.Reason,
-                text_ref = t.Outcome is "displayed" or "submitted" ? candidatePath ?? "#/candidate" : null,
+                text_ref = display != null ? "#/display" : t.Outcome is "displayed" or "submitted" ? candidatePath ?? "#/candidate" : null,
                 review_status = "unverified"
             },
             redacted = f.Redacted

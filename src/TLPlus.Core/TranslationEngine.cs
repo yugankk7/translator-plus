@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace TLPlus.Core;
 
 // Party and Say keep their existing persisted values. CWLS numbers are slots
@@ -63,11 +65,29 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(30);
     private const int MaxIncomingRetries = 1;
 
+    internal LanguageBook Book { get; init; } = LanguageBook.Default;
+    internal Encounter Duty { get; set; }
+
+    private TranslationRequest Request(ChatChannel channel, Direction direction, string text, string source,
+        string target, string[] context, string? normalized = null)
+    {
+        var match = Book.Select(normalized ?? text.Normalize(NormalizationForm.FormKC), channel, direction,
+            source, target, context, channel == ChatChannel.Party ? Duty : Encounter.Any);
+        bool protect = direction == Direction.Incoming && match.Local == null &&
+            channel is ChatChannel.Party or ChatChannel.PartyFinder &&
+            target.Equals("English", StringComparison.OrdinalIgnoreCase);
+        return new(direction, text, target, context, match.Hints, source)
+        {
+            Selection = match,
+            ProtectedSource = protect ? Payment.Protect(text) : null
+        };
+    }
+
     private sealed record Job(ChatChannel Channel, string? Speaker, TranslationRequest Request, long Created,
         ushort? LogKind = null)
     {
         public readonly SessionMemory.Key Key = SessionMemory.CacheKey(Channel, Request);
-        public readonly string? Local = JapaneseChat.LocalEnglish(Channel, Request);
+        public readonly string? Local = Request.Selection?.Local;
         public TranslationCall? Call;
         public TranslationResult? Result;
         public int Retries;
@@ -164,16 +184,13 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (recent.Count == 32) recent.Dequeue();
         recent.Enqueue((channel, speaker, text, now));
 
-        var terms = RaidLanguage.RelevantTerms(text, out var normalized);
+        var normalized = text.Normalize(NormalizationForm.FormKC);
         var source = settings.EffectiveSource;
         int excluded = 0;
-        var context = JapaneseChat.NeedsContext(source, text, terms)
+        var context = LanguageBook.NeedsHistory(normalized, source)
             ? memory.Snapshot(channel, now, recordingSession, out excluded) : [];
-        // Extra English hints can consult approved history, never expand it.
-        if (source == "Japanese" && settings.ReadLanguage.Equals("English", StringComparison.OrdinalIgnoreCase))
-            terms = RaidLanguage.EnglishHints(normalized, context, terms);
-        var job = new Job(channel, speaker, new(Direction.Incoming, text, settings.ReadLanguage,
-            context, terms, source), now, logKind);
+        var job = new Job(channel, speaker, Request(channel, Direction.Incoming, text, source,
+            settings.ReadLanguage, context, normalized), now, logKind);
         incoming.Enqueue(consent == recordingSession ? Observe(job, excluded) : job);
         memory.RememberIncoming(channel, text, now, consent);
         return true;
@@ -195,11 +212,8 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         {
             if (recruiter.Length > 100 || !ChatText.IsSafeLocal(recruiter))
                 recruiter = ChatChannel.PartyFinder.Label();
-            var terms = RaidLanguage.RelevantTerms(description, out var normalized);
-            if (settings.ReadLanguage.Equals("English", StringComparison.OrdinalIgnoreCase))
-                terms = RaidLanguage.EnglishHints(normalized, [], terms);
-            listing = Observe(new(ChatChannel.PartyFinder, recruiter, new(Direction.Incoming, description,
-                settings.ReadLanguage, [], terms), clock.GetTimestamp()));
+            listing = Observe(new(ChatChannel.PartyFinder, recruiter, Request(ChatChannel.PartyFinder,
+                Direction.Incoming, description, "auto", settings.ReadLanguage, []), clock.GetTimestamp()));
         }
     }
 
@@ -223,8 +237,9 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         else
         {
             var now = clock.GetTimestamp();
-            outgoing = Observe(new(destination, null, new(Direction.Outgoing, text, settings.WriteLanguage,
-                memory.Snapshot(destination, now, recordingSession, out int excluded), RaidLanguage.RelevantTerms(text)), now), excluded);
+            var context = memory.Snapshot(destination, now, recordingSession, out int excluded);
+            outgoing = Observe(new(destination, null, Request(destination, Direction.Outgoing,
+                text, "auto", settings.WriteLanguage, context), now), excluded);
             if (outgoing.Trace != null) outgoing.Trace.SetOriginal(original);
             return true;
         }
@@ -375,17 +390,24 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
 
     private static TranslationResult Checked(Job job, string? text, string source)
     {
-        var error = Validate(job, text);
-        job.Trace?.Ready(source, text, error);
+        var candidate = text;
+        string? error;
+        if (job.Request.Direction == Direction.Incoming)
+        {
+            error = TranslationChecks.CheckLocal(job.Request.Text, text, job.Channel, job.Request.TargetLanguage,
+                out var display, job.Request.ProtectedSource != null);
+            if (error == null) text = display;
+        }
+        else error = ValidateOutgoing(job, text);
+        job.Trace?.Ready(source, candidate, error, text == candidate ? null : text);
         return error != null ? new(null, error) : new(text, null);
     }
 
-    private static string? Validate(Job job, string? result)
+    private static string? ValidateOutgoing(Job job, string? result)
     {
-        bool sending = job.Request.Direction == Direction.Outgoing;
-        if (result == null || !(sending ? ChatText.IsSafeOutgoing(result) : ChatText.IsSafeLocal(result)))
+        if (result == null || !ChatText.IsSafeOutgoing(result))
             return "Unsafe, empty or oversized translation.";
-        if (sending && job.Request.TargetLanguage.Equals("Japanese", StringComparison.OrdinalIgnoreCase) &&
+        if (job.Request.TargetLanguage.Equals("Japanese", StringComparison.OrdinalIgnoreCase) &&
             !ChatText.ContainsJapanese(result))
             return "No Japanese script in the translation.";
         // A short callout should never expand into a paragraph of invented instructions.

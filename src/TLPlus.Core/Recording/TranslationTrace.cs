@@ -32,7 +32,7 @@ internal sealed class TranslationTrace
     public readonly List<RecordedAttempt> Attempts = [];
     public int Cost { get; private set; }
     public string Source = "none";
-    public string? Candidate, ValidationError, Reason;
+    public string? Candidate, Display, ValidationError, Reason;
     public string Outcome = "";
     public long? QueueMs, ReadyMs;
     public long BackoffMs, TotalMs;
@@ -62,6 +62,9 @@ internal sealed class TranslationTrace
         if (channel == ChatChannel.Tell || writer.Stopped) return null;
         // Includes object overhead, both attempt slots and the maximum validated local candidate.
         int cost = 4608 + 2 * (input.Text.Length + input.SourceLanguage.Length + input.TargetLanguage.Length);
+        // Retain the actual request and a separate local display for protected payments.
+        if (input.ProtectedSource is { } masked) cost += 32 + 2 * masked.Length;
+        if (input.Text.Contains('万')) cost += 3040;
         foreach (var text in input.Context) cost += 32 + 2 * text.Length;
         foreach (var text in input.Glossary) cost += 32 + 2 * text.Length;
         if (writer.Reserve(cost))
@@ -89,12 +92,13 @@ internal sealed class TranslationTrace
         return attempt;
     }
 
-    public void Ready(string? source, string? candidate, string? error)
+    public void Ready(string? source, string? candidate, string? error, string? display = null)
     {
         Dispatched();
         ReadyMs = Elapsed;
         if (source != null) Source = source;
         Candidate = candidate;
+        Display = display;
         ValidationError = error;
     }
 

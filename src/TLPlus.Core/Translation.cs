@@ -56,7 +56,14 @@ public sealed record TranslationSettings(
 
 public sealed record TranslationRequest(
     Direction Direction, string Text, string TargetLanguage,
-    IReadOnlyList<string> Context, IReadOnlyList<string> Glossary, string SourceLanguage = "auto");
+    IReadOnlyList<string> Context, IReadOnlyList<string> Glossary, string SourceLanguage = "auto")
+{
+    // Local metadata only. The provider request explicitly projects its public fields.
+    internal Selection? Selection { get; init; }
+    // The original remains the cache key and the only source of displayed amounts.
+    internal string? ProtectedSource { get; init; }
+    internal string ApiSource => ProtectedSource ?? Text;
+}
 
 public interface ITranslator
 {
@@ -129,7 +136,7 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
             target_language = request.TargetLanguage,
             recent_context = request.Context.TakeLast(6),
             glossary = request.Glossary.Take(40),
-            source = request.Text
+            source = request.ApiSource
         });
         using var message = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/responses");
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);

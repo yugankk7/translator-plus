@@ -58,7 +58,7 @@ internal static class QualityTests
     private static async Task Recorded(string folder, Func<string, RecordingWriter, Task> exercise,
         Action<JsonElement[]> verify)
     {
-        using var writer = new RecordingWriter(new RecordingStore(folder), "1.3.1", new(), TimeProvider.System);
+        using var writer = new RecordingWriter(new RecordingStore(folder), "1.3.2", new(), TimeProvider.System);
         try { await exercise(folder, writer); }
         finally
         {
@@ -146,15 +146,15 @@ internal static class QualityTests
         await Until(other, () => model.Requests.Last().TargetLanguage == "French");
         other.Incoming(Party, "A", "アムレン");
         await Until(other, () => model.Requests.Last().Text == "アムレン");
-        Check(model.Requests.Last().Glossary.Count == 0, "English-only hints excluded for French");
+        Check(model.Requests.Last().Glossary.Single().Contains("Arm's Length"), "shared terms for French");
     }
 
     private static async Task Glossary()
     {
         static string[] Hints(string text, params string[] context)
         {
-            var terms = RaidLanguage.RelevantTerms(text, out var source);
-            return RaidLanguage.EnglishHints(source, context, terms);
+            return LanguageBook.Default.Select(text.Normalize(System.Text.NormalizationForm.FormKC), Party,
+                Direction.Incoming, "Japanese", "English", context).Hints;
         }
         foreach (var (text, hint) in new[]
         {
@@ -198,7 +198,7 @@ internal static class QualityTests
         model.Result = "テスト";
         engine.Outgoing(Party, "アムレン");
         await Until(engine, () => !engine.HasOutgoing);
-        Check(model.Requests.Last().Glossary.Count == 0, "outgoing glossary unchanged");
+        Check(model.Requests.Last().Glossary.Single().Contains("Arm's Length"), "shared outgoing term");
     }
 
     private static string Body(string text, string status = "completed") => JsonSerializer.Serialize(new
