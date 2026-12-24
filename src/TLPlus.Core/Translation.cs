@@ -56,7 +56,17 @@ public sealed record TranslationSettings(
 
 public sealed record TranslationRequest(
     Direction Direction, string Text, string TargetLanguage,
-    IReadOnlyList<string> Context, IReadOnlyList<string> Glossary, string SourceLanguage = "auto");
+    IReadOnlyList<string> Context, IReadOnlyList<string> Glossary, string SourceLanguage = "auto")
+{
+    // Local metadata only. The provider request explicitly projects its public fields.
+    internal Selection? Selection { get; init; }
+    // The original remains the cache key and the only source of displayed amounts.
+    internal string? ProtectedSource { get; init; }
+    internal bool IsPartyFinder { get; init; }
+    internal string? ReasoningEffort(string? model) =>
+        IsPartyFinder && Direction == Direction.Incoming && model == "gpt-6-luna" ? "low" : null;
+    internal string ApiSource => ProtectedSource ?? Text;
+}
 
 public interface ITranslator
 {
@@ -129,18 +139,21 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
             target_language = request.TargetLanguage,
             recent_context = request.Context.TakeLast(6),
             glossary = request.Glossary.Take(40),
-            source = request.Text
+            source = request.ApiSource
         });
         using var message = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/responses");
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        message.Content = JsonContent.Create(new
+        var bodyFields = new Dictionary<string, object>
         {
-            model,
-            instructions = Instructions,
-            input,
-            store = false,
-            max_output_tokens = OutputLimit
-        });
+            ["model"] = model,
+            ["instructions"] = Instructions,
+            ["input"] = input,
+            ["store"] = false,
+            ["max_output_tokens"] = OutputLimit
+        };
+        if (request.ReasoningEffort(model) is { } effort)
+            bodyFields["reasoning"] = new { effort };
+        message.Content = JsonContent.Create(bodyFields);
         attempt?.Sending(model);
         using var response = await http.SendAsync(message, ct).ConfigureAwait(false);
         attempt?.Received((int)response.StatusCode, response.Content.Headers.ContentLength);
@@ -173,6 +186,11 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
             if (root.GetProperty("status").GetString() != "completed")
             {
                 parser = "response_not_completed";
+                if (root.GetProperty("status").GetString() == "incomplete" &&
+                    root.TryGetProperty("incomplete_details", out var details) && details.ValueKind == JsonValueKind.Object &&
+                    details.TryGetProperty("reason", out var reason) && reason.ValueKind == JsonValueKind.String &&
+                    reason.GetString() == "max_output_tokens")
+                    throw new OutputLimitException();
                 throw new InvalidOperationException("Translation did not complete.");
             }
             string? translation = null;
@@ -196,10 +214,10 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
                     ?? throw new InvalidOperationException("Missing translation text.");
                 parser = "invalid_structure";
             }
-            // Remove only one terminal line ending on reads. Any remaining CR,
+            // Remove only one terminal line ending on a completed single response. Any remaining CR,
             // LF or other control must still fail safety checks before Trim().
             // The recorder projects the original document in the finally block.
-            if (request.Direction == Direction.Incoming && translation != null && translation.EndsWith('\n'))
+            if (translation != null && translation.EndsWith('\n'))
                 translation = translation.EndsWith("\r\n", StringComparison.Ordinal) ? translation[..^2] : translation[..^1];
             if (translation == null || !ChatText.IsSafeLocal(translation))
             {

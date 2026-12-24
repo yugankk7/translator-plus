@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TL+ Translation Improvement Mode, one JSON Lines entry",
+  "description": "Each independent UTF-8 gzip stream starts with a header followed by translation objects. Resolve local JSON pointers within the current object.",
+  "oneOf": [{"$ref": "#/$defs/header"}, {"$ref": "#/$defs/translation"}],
+  "$defs": {
+    "time": {"type": "string", "format": "date-time"},
+    "ms": {"type": "integer", "minimum": 0},
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "pointer": {"type": "string", "pattern": "^#/(candidate|attempts/[0-9]+/response/output/[0-9]+/content/[0-9]+/text)$"},
+    "header": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "schema_version", "created_utc", "plugin_version", "prompts"],
+      "properties": {
+        "type": {"const": "header"},
+        "schema_version": {"const": 2},
+        "plugin_version": {"type": "string"},
+        "build": {"type": "string"},
+        "created_utc": {"$ref": "#/$defs/time"},
+        "prompts": {
+          "type": "object", "additionalProperties": false, "required": ["p1"],
+          "properties": {
+            "p1": {
+              "type": "object", "additionalProperties": false, "required": ["version", "instructions"],
+              "properties": {"version": {"type": "string"}, "instructions": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
+    "translation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "schema_version", "id", "session_id", "sequence", "timestamp_utc",
+        "channel", "direction", "source_language", "target_language", "original", "attempts",
+        "retry_count", "timing_ms", "final", "redacted"],
+      "properties": {
+        "type": {"const": "translation"},
+        "schema_version": {"const": 2},
+        "id": {"type": "string", "format": "uuid"},
+        "session_id": {"type": "string", "format": "uuid"},
+        "sequence": {"type": "integer", "minimum": 1},
+        "timestamp_utc": {"$ref": "#/$defs/time"},
+        "channel": {"enum": ["Party", "Say", "Cwls1", "Cwls2", "Cwls3", "Cwls4", "Cwls5", "Cwls6", "Cwls7", "Cwls8",
+          "Shout", "Yell", "Alliance", "FreeCompany", "NoviceNetwork", "PvpTeam", "Ls1", "Ls2", "Ls3",
+          "Ls4", "Ls5", "Ls6", "Ls7", "Ls8", "Emote", "Npc", "Game", "PartyFinder"]},
+        "direction": {"enum": ["Incoming", "Outgoing"]},
+        "source_language": {"type": "string"},
+        "target_language": {"type": "string"},
+        "original": {"type": "string"},
+        "request": {"$ref": "#/$defs/request"},
+        "attempts": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/attempt"}},
+        "retry_count": {"type": "integer", "minimum": 0, "maximum": 1},
+        "timing_ms": {"$ref": "#/$defs/timing"},
+        "candidate": {"type": "string"},
+        "display": {"type": "string"},
+        "candidate_ref": {"$ref": "#/$defs/pointer"},
+        "validation": {
+          "type": "object", "additionalProperties": false, "required": ["passed"],
+          "properties": {
+            "passed": {"type": "boolean"}, "reason": {"type": "string"},
+            "payment_check": {"enum": ["restored", "markers", "terms", "assignments", "unverified"]},
+            "review_hint": {"const": "possible_untranslated_greeting"},
+            "source_tokens": {"$ref": "#/$defs/strings"}, "candidate_tokens": {"$ref": "#/$defs/strings"}
+          }
+        },
+        "final": {"$ref": "#/$defs/final"},
+        "redacted": {"type": "boolean"}
+      }
+    },
+    "request": {
+      "description": "Sanitized Responses request shared by all attempts. Restore instructions from prompts and direction and languages from the translation object. Input is decoded here.",
+      "type": "object", "additionalProperties": false,
+      "required": ["model", "instructions_ref", "store", "max_output_tokens", "input"],
+      "properties": {
+        "model": {"type": "string"}, "instructions_ref": {"const": "p1"}, "store": {"const": false},
+        "reasoning_effort": {"const": "low"},
+        "max_output_tokens": {"const": 500},
+        "input": {
+          "type": "object", "additionalProperties": false, "required": ["recent_context", "omitted_context_count", "glossary"],
+          "oneOf": [{"required": ["source_ref"]}, {"required": ["source"]}],
+          "properties": {
+            "source_ref": {"const": "#/original"}, "source": {"type": "string"},
+            "recent_context": {"$ref": "#/$defs/strings", "maxItems": 6},
+            "omitted_context_count": {"type": "integer", "minimum": 0, "maximum": 6},
+            "glossary": {"$ref": "#/$defs/strings", "maxItems": 40}
+          }
+        }
+      }
+    },
+    "attempt": {
+      "type": "object", "additionalProperties": false,
+      "required": ["attempt", "started_utc", "parser_result", "retry_scheduled"],
+      "properties": {
+        "attempt": {"type": "integer", "minimum": 1},
+        "started_utc": {"$ref": "#/$defs/time"},
+        "http_status": {"type": "integer"}, "response_bytes": {"type": "integer", "minimum": 0},
+        "api_ms": {"$ref": "#/$defs/ms"},
+        "parser_result": {"enum": ["interrupted", "capture_limit", "http_error", "http_error_unreadable",
+          "invalid_json", "invalid_structure", "response_not_completed", "multiple_messages", "unexpected_output_item",
+          "unexpected_content_count", "unexpected_content_type", "missing_translation_text", "invalid_translation_text",
+          "accepted", "translator_result", "rate_limit", "request_failed"]},
+        "error": {"type": "string"}, "retry_after_ms": {"type": "number"},
+        "retry_scheduled": {"type": "boolean"}, "response": {"$ref": "#/$defs/response"}
+      }
+    },
+    "response": {
+      "type": "object", "additionalProperties": false, "required": ["output", "truncated"],
+      "properties": {
+        "model": {"type": "string"}, "status": {"type": "string"}, "incomplete_reason": {"type": "string"},
+        "error": {
+          "type": "object", "additionalProperties": false,
+          "properties": {"type": {"type": "string"}, "code": {"type": "string"}}
+        },
+        "output": {
+          "type": "array", "maxItems": 64,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["content"],
+            "properties": {
+              "type": {"type": "string"}, "status": {"type": "string"}, "role": {"type": "string"},
+              "content": {
+                "type": "array", "maxItems": 64,
+                "items": {
+                  "type": "object", "additionalProperties": false,
+                  "properties": {"type": {"type": "string"}, "text": {"type": "string"}, "refusal": {"type": "string"}}
+                }
+              }
+            }
+          }
+        },
+        "truncated": {"type": "boolean"},
+        "usage": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "input_tokens": {"type": "integer"}, "output_tokens": {"type": "integer"},
+            "cached_tokens": {"type": "integer"}, "reasoning_tokens": {"type": "integer"}
+          }
+        }
+      }
+    },
+    "timing": {
+      "type": "object", "additionalProperties": false, "required": ["backoff", "api", "total"],
+      "properties": {
+        "queue": {"$ref": "#/$defs/ms"}, "backoff": {"$ref": "#/$defs/ms"}, "ready": {"$ref": "#/$defs/ms"},
+        "api": {"$ref": "#/$defs/ms"}, "ordered_wait": {"$ref": "#/$defs/ms"}, "total": {"$ref": "#/$defs/ms"}
+      }
+    },
+    "final": {
+      "type": "object", "additionalProperties": false, "required": ["source", "outcome", "review_status"],
+      "properties": {
+        "dictionary_origin": {"enum": ["BuiltIn", "Modified", "Custom"]},
+        "source": {"enum": ["api", "session_cache", "local_dictionary", "pf_terms", "none"]},
+        "outcome": {"enum": ["displayed", "submitted", "submission_uncertain", "rejected", "cancelled",
+          "expired", "failed", "skipped", "recording_stopped"]},
+        "reason": {"type": "string"}, "text_ref": {"oneOf": [{"$ref": "#/$defs/pointer"}, {"const": "#/display"}]},
+        "review_status": {"const": "unverified"}
+      },
+      "if": {"properties": {"outcome": {"enum": ["displayed", "submitted"]}}},
+      "then": {"required": ["text_ref"]},
+      "else": {"not": {"required": ["text_ref"]}}
+    }
+  }
+}

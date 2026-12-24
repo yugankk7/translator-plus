@@ -23,7 +23,7 @@ internal static class RecordingTests
     }
 
     private static RecordingWriter Writer(string folder, RecordingOptions? options = null) =>
-        new(new RecordingStore(folder), "1.3.1", options ?? new(), TimeProvider.System);
+        new(new RecordingStore(folder), "1.3.2", options ?? new(), TimeProvider.System);
 
     private static string[] Files(string folder) =>
         Directory.Exists(folder) ? Directory.GetFiles(folder, "*.jsonl.gz", SearchOption.AllDirectories) : [];
@@ -317,6 +317,8 @@ internal static class RecordingTests
         clock.Advance(31);
         engine.Incoming(Shout, "Player Name", "練習募集 https://example.org/private");
         await Until(() => port.Errors.Count == 2, engine);
+        Check(port.Errors.Last().Contains("500-token limit") && !port.Errors.Last().Contains("Recruiting"),
+            "fixed, safe output limit notice");
         handler.Response = Success("Welcome");
         engine.TranslateListing("Player Name", "募集です");
         await Until(() => port.Local.Count == 4, engine);
@@ -357,10 +359,11 @@ internal static class RecordingTests
         JsonElement Row(string original) => rows.Single(r => r.GetProperty("original").GetString() == original);
         var first = rows[0];
         Check(first.GetProperty("original").GetString() == "よろしくお願いします\uE034" &&
-            first.GetProperty("request").GetProperty("input").GetProperty("omitted_context_count").GetInt32() == 1 &&
+            first.GetProperty("request").GetProperty("input").GetProperty("omitted_context_count").GetInt32() == 0 &&
             first.GetProperty("attempts")[0].GetProperty("response").GetProperty("usage").GetProperty("cached_tokens").GetInt32() == 12 &&
             Outcome(first) == "displayed" && Outcome(rows[1]) == "skipped", "untranslated evidence and duplicate");
         var reject = rows[2];
+        Check(reject.GetProperty("request").GetProperty("input").GetProperty("omitted_context_count").GetInt32() == 1, "pre-consent history excluded on contextual line");
         Check(Outcome(reject) == "rejected" &&
             reject.GetProperty("validation").GetProperty("source_tokens")[0].GetString() == "1" &&
             reject.GetProperty("validation").GetProperty("candidate_tokens").GetArrayLength() == 0 &&

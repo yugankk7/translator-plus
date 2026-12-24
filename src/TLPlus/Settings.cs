@@ -18,6 +18,8 @@ public sealed class Settings : IPluginConfiguration
     public int Accent;
     public TranslationSettings Translation = new();
     public byte[]? ProtectedKey;
+    // Serialized separately so a bad language definition cannot prevent loading other preferences.
+    public string? LanguageData;
 
     public string? ReadKey()
     {
@@ -81,6 +83,7 @@ internal sealed class SettingsWindow : M3ShellWindow
     private readonly Action<Settings> save;
     private readonly Func<RecordingWriter?> recorder;
     private readonly Func<string> recordingFolder;
+    private LanguageEditor? language;
     private bool improvement;
     private Task<bool>? opening;
     private int accent;
@@ -98,6 +101,7 @@ internal sealed class SettingsWindow : M3ShellWindow
         AddPage(new("outgoing", "Outgoing", FontAwesomeIcon.ArrowUp, "", "Translate and send with /tl", Outgoing));
         AddPage(new("recording", "Recording", FontAwesomeIcon.Database, "", "Translation improvement", Recording));
         AddPage(new("appearance", "Appearance", FontAwesomeIcon.Palette, "", "Customize TL+", Appearance));
+        AddPage(new("advanced", "Advanced", FontAwesomeIcon.Book, "", "Translation preferences", Advanced));
     }
 
     private byte incomingCwls;
@@ -107,11 +111,12 @@ internal sealed class SettingsWindow : M3ShellWindow
     private string read = "", write = "", key = "", error = "";
     private byte[]? protectedKey;
 
-    public void Open(Settings current)
+    public void Open(Settings current, LanguageBook book, string? warning)
     {
         if (IsOpen) return;
         accent = Math.Clamp(current.Accent, 0, Colors.Length - 1);
         ApplyAccent();
+        language = new LanguageEditor(current.LanguageData, book, warning);
         var options = current.Translation;
         enabled = current.Enabled;
         improvement = current.TranslationImprovementMode;
@@ -134,6 +139,7 @@ internal sealed class SettingsWindow : M3ShellWindow
     public override void OnClose()
     {
         key = "";
+        language = null;
         base.OnClose();
     }
 
@@ -265,6 +271,12 @@ internal sealed class SettingsWindow : M3ShellWindow
         Actions();
     }
 
+    private void Advanced()
+    {
+        language?.Draw();
+        Actions();
+    }
+
     private void Actions()
     {
         if (error.Length != 0) ImGui.TextWrapped(error);
@@ -276,6 +288,11 @@ internal sealed class SettingsWindow : M3ShellWindow
 
     private void Save()
     {
+        if (language?.Editing == true)
+        {
+            error = "Apply or cancel the entry in Advanced before saving.";
+            return;
+        }
         if (!forget && !Enum.IsDefined((IncomingScope)scope))
         {
             error = "Choose which channels to read.";
@@ -298,6 +315,7 @@ internal sealed class SettingsWindow : M3ShellWindow
             }
             save(new Settings
             {
+                LanguageData = language?.Save(),
                 Accent = accent,
                 TranslationImprovementMode = improvement,
                 Enabled = enabled && !forget,
@@ -307,6 +325,10 @@ internal sealed class SettingsWindow : M3ShellWindow
                     additionalContext, (IncomingScope)scope, includeTells)
             });
             IsOpen = false;
+        }
+        catch (InvalidDataException)
+        {
+            error = "Cannot save language settings. Check the size of your entries.";
         }
         catch (Exception)
         {

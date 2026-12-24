@@ -58,7 +58,7 @@ internal static class QualityTests
     private static async Task Recorded(string folder, Func<string, RecordingWriter, Task> exercise,
         Action<JsonElement[]> verify)
     {
-        using var writer = new RecordingWriter(new RecordingStore(folder), "1.3.1", new(), TimeProvider.System);
+        using var writer = new RecordingWriter(new RecordingStore(folder), "1.3.2", new(), TimeProvider.System);
         try { await exercise(folder, writer); }
         finally
         {
@@ -146,15 +146,15 @@ internal static class QualityTests
         await Until(other, () => model.Requests.Last().TargetLanguage == "French");
         other.Incoming(Party, "A", "アムレン");
         await Until(other, () => model.Requests.Last().Text == "アムレン");
-        Check(model.Requests.Last().Glossary.Count == 0, "English-only hints excluded for French");
+        Check(model.Requests.Last().Glossary.Single().Contains("Arm's Length"), "shared terms for French");
     }
 
     private static async Task Glossary()
     {
         static string[] Hints(string text, params string[] context)
         {
-            var terms = RaidLanguage.RelevantTerms(text, out var source);
-            return RaidLanguage.EnglishHints(source, context, terms);
+            return LanguageBook.Default.Select(text.Normalize(System.Text.NormalizationForm.FormKC), Party,
+                Direction.Incoming, "Japanese", "English", context).Hints;
         }
         foreach (var (text, hint) in new[]
         {
@@ -198,7 +198,7 @@ internal static class QualityTests
         model.Result = "テスト";
         engine.Outgoing(Party, "アムレン");
         await Until(engine, () => !engine.HasOutgoing);
-        Check(model.Requests.Last().Glossary.Count == 0, "outgoing glossary unchanged");
+        Check(model.Requests.Last().Glossary.Single().Contains("Arm's Length"), "shared outgoing term");
     }
 
     private static string Body(string text, string status = "completed") => JsonSerializer.Serialize(new
@@ -217,14 +217,18 @@ internal static class QualityTests
         {
             handler.Response = Body("Hello!" + ending);
             Check(await api.TranslateAsync(request, default) == "Hello!", "single incoming terminal line ending");
+            Check(await api.TranslateAsync(request with { Direction = Direction.Outgoing }, default) == "Hello!",
+                "single outgoing terminal line ending");
         }
         foreach (var invalid in new[] { "", " ", "\r\n", "  \n", "a\rb", "a\nb", "a\r\nb", "a\n\n",
             "a\r\n\r\n", "a\r", "a\n ", "a\u2028", "a\t\n", "a\0", "a\u200b\n", "a\n/echo x\n",
             new string('a', 1501) + "\n" })
+        {
             await Reject(request, Body(invalid));
+            await Reject(request with { Direction = Direction.Outgoing }, Body(invalid));
+        }
         await Reject(request, Body("Partial\n", "incomplete"));
-        foreach (var text in new[] { "挨拶\n", "挨拶\r\n", "/echo x\n" })
-            await Reject(request with { Direction = Direction.Outgoing }, Body(text));
+        await Reject(request with { Direction = Direction.Outgoing }, Body("Partial\n", "incomplete"));
 
         async Task Reject(TranslationRequest input, string body)
         {

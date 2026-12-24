@@ -23,6 +23,12 @@ static void Check(bool ok, string message)
     if (!ok) throw new Exception(message);
 }
 
+if (args is ["--language-benchmark"])
+{
+    LanguageBenchmark.Run();
+    return;
+}
+
 // Test-only compatibility check against the actual pinned Dalamud manifest type.
 if (args.Length == 1)
 {
@@ -50,6 +56,22 @@ Check(upgraded is { Enabled: true, ProtectedKey: [1, 2, 3] } &&
     upgraded.Translation == new TranslationSettings(Model: "gpt-4.1", Scope: IncomingScope.General, IncomingCwls: 3),
     "migration preserves General mode, subscriptions, model and protected key");
 
+var preferences = new LanguageEditor(null);
+var originalTerm = LanguageDefaults.All["arms"];
+var addedTerm = new LanguageRule(Guid.NewGuid().ToString("N"), "仕掛け|固定技", "static strategy");
+Check(preferences.Apply(originalTerm with { Meaning = "different name" }) &&
+    preferences.Apply(addedTerm) && !preferences.Apply(addedTerm with { Id = Guid.NewGuid().ToString("N") }),
+    "edit and reject conflicting aliases");
+var languageSettings = new Settings { LanguageData = preferences.Save(), ProtectedKey = [4, 5, 6] };
+var savedLanguage = JsonConvert.DeserializeObject<Settings>(JsonConvert.SerializeObject(languageSettings))!;
+var reopenedDraft = new LanguageEditor(savedLanguage.LanguageData);
+Check(savedLanguage.ProtectedKey!.SequenceEqual(new byte[] { 4, 5, 6 }) &&
+    LanguageEditor.Filter(reopenedDraft.Draft, false, "固定技", 3, 0, 0).Single() == addedTerm &&
+    LanguageEditor.Filter(reopenedDraft.Draft, false, "DIFFERENT", 2, 0, 0).Single().Id == "arms",
+    "persisted draft and editor filters");
+Check(reopenedDraft.Restore(originalTerm) && reopenedDraft.Restore(addedTerm) && reopenedDraft.Save() == null &&
+    new LanguageEditor(savedLanguage.LanguageData).Draft.Rules.Contains(addedTerm), "restore one, delete and cancel isolation");
+Check(new LanguageEditor("{bad json").Save() == "{bad json", "malformed language storage survives other edits");
 var picker = new OpenAiModelPicker(options.Translation.Model);
 Check(picker.Labels[picker.Index] == "GPT-4.1 mini", "default model is selected");
 picker.Index = Array.IndexOf(picker.Labels, "GPT-5.4 mini");
@@ -229,7 +251,7 @@ var menus = Mock.Of<IContextMenu>((method, args) =>
 });
 
 using (new Plugin(plugin, commands, framework, chat, player, party, client, Mock.Of<IGameGui>((_, _) => null),
-    Mock.Of<ICondition>((_, _) => false), menus))
+    Mock.Of<ICondition>((_, _) => false), menus, Mock.Of<IDutyState>((_, _) => null)))
 {
     // Load the real entry point without ever invoking the native send path.
     Check(command != null && openMain != null && opened != null, "production plugin registers main UI");
@@ -793,6 +815,35 @@ try
         "final delivery veto recorded without identities or protected credentials");
 }
 finally { recordingConfig.Delete(true); }
+// Repeating the same manual read after a preference change must miss the old cache.
+var choice = new Settings { Enabled = true, ProtectedKey = [7, 8, 9] };
+var customPlugin = Mock.Of<IDalamudPluginInterface>((method, parameters) =>
+{
+    if (method == "get_UiBuilder") return ui;
+    if (method == "SavePluginConfig") choice = (Settings)parameters[0]!;
+    return choice;
+});
+var preferenceModel = new Translator();
+using (var instance = new Plugin(customPlugin, commands, framework, chat, player, party, client,
+    sent.Add, preferenceModel, contextMenu: menus, readDuty: () => Encounter.TEA))
+{
+    int initialPrints = local.Count;
+    var test = OpenMenu("LookingForGroupDetail", new SeString(new TextPayload("仕掛け 断絶")).Encode())!;
+    test.OnClicked!(clicked);
+    await Pump(() => local.Count > initialPrints);
+    Check(preferenceModel.Last!.Glossary.Count == 0, "PF ignores player duty");
+    test.OnClicked!(clicked);
+    await Pump(() => local.Count > initialPrints + 1);
+    Check(preferenceModel.Count == 1, "cached before Save");
+    instance.Save(new Settings { Enabled = true, ProtectedKey = choice.ProtectedKey, LanguageData = preferences.Save() });
+    test.OnClicked!(clicked);
+    await Pump(() => local.Count > initialPrints + 2);
+    Check(preferenceModel.Count == 2 && preferenceModel.Last!.Glossary.Single().Contains("static strategy"),
+        "new language snapshot invalidates prior result");
+    Incoming(XivChatType.Party, body: "断絶");
+    await Pump(() => local.Count > initialPrints + 3);
+    Check(preferenceModel.Last!.Glossary.Single().Contains("Wormhole"), "party duty passed to matcher");
+}
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 
 sealed class Translator : ITranslator

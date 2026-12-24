@@ -364,7 +364,7 @@ Check(handler.Valid, "request endpoint, credential, prompt, model, input and pri
 foreach (var response in new[] { """{"status":"incomplete","output":[]}""",
     """{"status":"completed","output":[{"type":"message","content":[{"type":"refusal"}]}]}""",
     """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"a"},{"type":"output_text","text":"b"}]}]}""",
-    """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"a\n"}]}]}""" })
+    """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"a\n\n"}]}]}""" })
 {
     handler.Response = response;
     try { await client.TranslateAsync(request, default); throw new Exception("accepted invalid response"); }
@@ -438,6 +438,7 @@ foreach (var scope in new[] { IncomingScope.General, IncomingScope.AllPlayers })
 ParallelTests.Run();
 await RecordingTests.Run();
 await QualityTests.Run();
+await LanguageTests.Run();
 Console.WriteLine("Core queue, safety and mocked Responses API tests passed.");
 
 sealed class Clock : TimeProvider
@@ -503,7 +504,10 @@ sealed class FakeHttpHandler : HttpMessageHandler
     public int Completed;
     public bool Valid;
     public volatile string? LastSource;
-    public string[] LastContext = [];
+    public string[] LastContext = [], LastHints = [];
+    public string? LastInstructions;
+    public string? LastEffort;
+    public int LastLimit;
     public HttpStatusCode Status = HttpStatusCode.OK;
     public string Response = """{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"こんにちは"}]}]}""";
 
@@ -512,10 +516,15 @@ sealed class FakeHttpHandler : HttpMessageHandler
         Interlocked.Increment(ref Calls);
         using var json = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
         var root = json.RootElement;
+        LastLimit = root.GetProperty("max_output_tokens").GetInt32();
+        LastEffort = root.TryGetProperty("reasoning", out var reasoning)
+            ? reasoning.GetProperty("effort").GetString() : null;
         using var input = JsonDocument.Parse(root.GetProperty("input").GetString()!);
         var data = input.RootElement;
         LastContext = data.GetProperty("recent_context").EnumerateArray().Select(x => x.GetString()!).ToArray();
         LastSource = data.GetProperty("source").GetString();
+        LastInstructions = root.GetProperty("instructions").GetString();
+        LastHints = data.GetProperty("glossary").EnumerateArray().Select(x => x.GetString()!).ToArray();
         Valid = request.RequestUri?.AbsoluteUri == "https://api.openai.com/v1/responses" &&
             request.Method == HttpMethod.Post && request.Headers.Authorization?.ToString() == "Bearer test-key" &&
             !root.GetProperty("store").GetBoolean() && root.GetProperty("model").GetString() == "test-model" &&

@@ -3,7 +3,8 @@ using System.Net.Http.Headers;
 
 namespace TLPlus.Core;
 
-internal sealed record TranslationResult(string? Text, string? Error, RetryConditionHeaderValue? RateLimit = null);
+internal sealed record TranslationResult(string? Text, string? Error, RetryConditionHeaderValue? RateLimit = null,
+    bool OutputLimit = false);
 
 // Workers receive only the translator, the request snapshot and their own token.
 // The framework polls the task. No continuation calls back into a session.
@@ -38,7 +39,7 @@ internal sealed class TranslationCall : IDisposable
             catch (Exception error)
             {
                 attempt?.Publish(error is System.Text.Json.JsonException ? "invalid_json" : "request_failed");
-                return new TranslationResult(null, TranslationFailure.Describe(error));
+                return new TranslationResult(null, TranslationFailure.Describe(error), OutputLimit: error is OutputLimitException);
             }
         });
     }

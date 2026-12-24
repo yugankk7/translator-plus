@@ -16,7 +16,7 @@ For a development install, extract the entire ZIP into its own folder, unblock t
 
 ## Usage
 
-The Material settings window has five pages. **General** manages OpenAI access, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, and **Appearance** previews accent colors. **Save** applies all pages. **Cancel** discards all edits.
+TL+ v1.3.2 has six Material settings pages. **General** manages OpenAI access, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, **Appearance** previews accent colors and **Advanced** edits translation preferences. **Save** applies all pages. **Cancel** discards all edits.
 
 1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, turn on **Enable TL+**, and save. Never put a key in chat.
 2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. The local translation uses the original channel’s color and tab filters. Look for `[TL+]` next to the speaker’s name. Changing the Party color in FFXIV also changes how new Party translations appear. Say and each cross-world linkshell (CWLS) slot are opt-in. To read across channels, change **Read from** as described below. TL+ ignores its own messages and suppressed events.
@@ -24,19 +24,19 @@ The Material settings window has five pages. **General** manages OpenAI access, 
 4. Choose a model from the **OpenAI model** dropdown and save. GPT-4.1 mini is the default. The list is built in, so availability depends on your OpenAI account. If you previously entered a model ID that isn't listed, **Keep saved model (unlisted)** preserves it until you save a different selection.
 5. Settings also let you change the incoming source, reading and writing languages, replace the key or remove it and disable TL+. A conflicting `/tl` registration stays with its owner. Use Dalamud's settings button in that case.
 
-### Translation Improvement Mode (development build)
+### Translation Improvement Mode
 
 **Off by default.** Open `/tl` → **Recording**, enable **Translation Improvement Mode** and select **Save**. The preference persists across restarts. The Recording and General pages show when recording is active. **Flush now** saves completed records in the background. **Open recording folder** works after the first successful flush.
 
 This stores chat text, eligible context, translations, errors and timing on your computer. **Private tells are excluded. GZip provides no encryption.** Names and personal details may remain in text. Use only with appropriate permission and review the data before sharing. TL+ never uploads the recordings, uses them for automatic learning or imports them into the cache.
 
-See the [recording guide](docs/recordings.md) and [JSON Schema](docs/recording-v1.schema.json) for storage, deletion and analysis details.
+See the [recording guide](docs/recordings.md) and [v2 JSON Schema](docs/recording-v2.schema.json) for storage, deletion and analysis details.
 
 ### Translate a Party Finder listing
 
 Open a listing, right-click its description and choose **Translate**. A local `[TL+][PF]` line shows the recruiter, original description and translation in your **Read in** language. Only you see it. You can do this while solo, regardless of the incoming channel and source language settings.
 
-Opening the menu makes no network request. Clicking **Translate** sends the description to your configured OpenAI model unless the result is cached. The recruiter field stays local. No recent chat is included, and listings never enter the context for chat translations.
+Opening the menu makes no network request. Clicking **Translate** sends the description to your configured OpenAI model unless a local dictionary entry or cached result applies. The recruiter field stays local. No recent chat is included, and listings never enter the context for chat translations.
 
 ### Read Japanese across channels
 
@@ -56,7 +56,7 @@ General mode is experimental. The game does not attach a tab identifier to chat 
 
 ### Check before sending
 
-The v1.0.1 test build adds cross-world Party Finder verification. If the party is still forming, wait for the roster to load and use `/tl --where` before sending. The **Read from** option only affects incoming translations.
+TL+ checks cross-world Party Finder groups before sending to Party. If the party is still forming, wait for the roster to load and use `/tl --where` before sending. The **Read from** option only affects incoming translations.
 
 **v0.3.1 fixes the false “Temporary chat target (-2)” warning.** If v0.3.0 blocked a normal channel, update and run `/tl --where` again. Existing settings can stay as they are.
 
@@ -76,18 +76,28 @@ English source mode uses ASCII letters without Japanese script and can match oth
 
 ## Raid translation
 
-The [v1.3.1 development notes and live checklist](docs/quality-v1.3.1.md) cover the Party dictionary, encounter hints and recording safeguards. On incoming Japanese → English Party chat, standalone reassurance such as `どまです！` uses “No worries!” locally. This preserves display order and skips both the session cache and the API. Other channels retain their existing dictionary.
+Open **Advanced → Translation Glossary** to customize roles, strategies and ability names. One glossary supplies hints for incoming chat, Party Finder and outgoing `/tl`. Add explicit aliases for spellings in other languages. Entries can be restricted to a fight. Matching terms and meanings may be sent to OpenAI. Keep private information out of definitions.
 
-TL+ sends only glossary entries matching the current message. Short incoming Japanese lines without a term match or a recognized reference to earlier chat omit recent context. The glossary covers Japanese raid and Party Finder terms, including spreads, stacks, exact-count enumeration, tower soaks, mitigation, clock positions, loot rules and role assignments. The prompt asks the model to retain uncertainty, questions and tone, and to avoid guessing missing assignments. It distinguishes casual laughter (`w`, `www`) and player address (`さん`) from mechanics.
+Use **Local Dictionary** to translate entire incoming messages locally, including standalone Party reassurance such as `どまです！` (“No worries!”). A hit skips both the translation cache and API and keeps its display position. Choose **Test message** to inspect draft matches and suppressed phrases offline before saving. See the [v1.3.2 translation guide and live checklist](docs/quality-v1.3.2.md) for details.
+
+TL+ sends only glossary entries matching the current message. Short incoming Japanese lines use a limited set of existing cues for recent context. Adding a glossary entry cannot expand it. The glossary covers Japanese raid and Party Finder terms, including spreads, stacks, exact-count enumeration, tower soaks, mitigation, clock positions, loot rules and role assignments. The prompt asks the model to retain uncertainty, questions and tone, and to avoid guessing missing assignments. It distinguishes casual laughter (`w`, `www`) and player address (`さん`) from mechanics.
 
 For Japanese → English, a small set of whole phrases has a built-in translation. For example, `離席します` means “I'll be AFK.” and `もう1飯いけますか？` means “Can we keep going for 1 more food buff?” Standalone `ぽんこつ` and `ポンコツ` use “Klutz” in player chat, while `とんかつ` uses “Tonkatsu (breaded pork cutlet)”. In a longer phrase, the meaning of `ポンコツ` can depend on whether it describes a person or a broken-down object. These whole-phrase matches need no translation request. Their original text remains eligible for later same-channel context. Questions about someone else, negations and longer messages still go through normal translation. These rules do not affect outgoing commands.
+
+For incoming Party and Party Finder translations into English, TL+ keeps Japanese 万 prices as written. For example, `クリア時100万` displays as `100万 on clear`. TL+ restores the original amounts with their recognized rates, bonuses or guarantees and checks the surrounding roles and numbers. Some conditions stay in Japanese. Ambiguous or conflicting instructions can still be withheld. Read the original conditions before making a commitment.
+
+For Party Finder with GPT-6 Luna, TL+ requests low reasoning effort to leave more of the 500-token budget for the translation. If the limit is reached, TL+ discards the partial result. There is no automatic retry.
+
+An English PF read can show **[PF terms]** when a reply runs out of tokens or loses numbers or roles. TL+ reads recognizable TEA terms or a deadline from the original listing and leaves unfamiliar wording in Japanese. This is a partial local reading. Check the original, especially the strategy and filled slots. A later click can request a fresh translation.
+
+A single line ending at the end of a completed model reply is removed before validation. Embedded line breaks remain blocked. Outgoing Japanese can express “one more pull” as `もう1回`. Incoming Party messages can use equivalent English ordinals and a limited set of single-role question and assignment forms.
 
 TL+ suppresses unusually long expansions of short messages. TL+ checks the sequence of Arabic numbers, percentages and common role labels (MT, ST, H1, H2 and D1–D4) before displaying or sending. It accepts full-width equivalents. A mismatch produces a local error and suppresses the translation. This conservative check can reject valid rephrasing. It cannot verify the strategy, negation or meaning. Always check the original.
 
 ## Safety and privacy
 
 - TL+ uses the [Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses) directly with `store=false`. API charges and [OpenAI data policies](https://developers.openai.com/api/docs/guides/your-data) apply. Requests include the message body, language settings and glossary. Party requests can include up to six previous eligible incoming Party lines from the last two minutes. The additional context checkbox is off by default. Enabling it applies the same limit separately to Say and each selected CWLS slot. Only incoming lines from the exact destination can supply context for an outgoing request. Sender fields, character IDs, party IDs and generated translations are excluded. Names or other personal details typed into a message remain part of its text.
-- A session-only cache reuses validated translations for 60 seconds, up to 64 entries. A hit needs the same channel, direction, language pair, input and recent context. The model and glossary are fixed for that session. Cached text still passes the same checks. Only a fresh explicit command can send it. Context, duplicate records and cache entries expire in memory and are cleared on session reset. The optional recorder stores separate diagnostic files. No learning database is created.
+- A session-only cache reuses validated translations for 60 seconds, up to 64 entries. A hit needs the same channel, direction, language pair, encounter, input and recent context. The model and glossary are fixed for that session. Cached text still passes the same checks. Only a fresh explicit command can send it. Context, duplicate records and cache entries expire in memory and are cleared on session reset. The optional recorder stores separate diagnostic files. No learning database is created.
 - The local plugin configuration contains a Windows DPAPI-encrypted key scoped to the current user. Other software running as that user may be able to decrypt it. TL+ keeps keys, chat bodies and API responses out of ordinary Dalamud logs. The game and other plugins may keep chat logs.
 - Party operation requires a complete roster of 2–8 distinct members including the local character. Regular parties also require a nonzero party ID. In a cross-world party or alliance, TL+ checks the local subgroup in the game’s cross-world roster because the regular list can be empty. Party and CrossParty messages with unverifiable party state are skipped. Character, world, zone, instance, party ID, subgroup, roster or translation settings changes cancel pending work and clear context. Party identity is checked again immediately before submission.
 - Up to four incoming requests run concurrently per session. The framework fills available slots on each update. Up to 32 additional chat lines can wait. A manual Party Finder request gets the next incoming slot. One explicit `/tl` can run independently even when all four are busy. A second pending command gives a local error.
@@ -118,7 +128,7 @@ A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dal
 
 ### Windows owner checklist
 
-Before moving on to persistent learning, verify the following in Windows FFXIV with a compatible Dalamud build and a consenting test party.
+Before release, verify the [v1.3.2 checklist](docs/quality-v1.3.2.md#windows-and-gameplay-checklist) and the following in Windows FFXIV with a compatible Dalamud build and a consenting test party.
 
 - [ ] While solo, right-click a Party Finder description. Confirm Copy still works and Translate shows the original and translation once, even if you close the listing. Check that no chat message goes to another player.
 - [ ] Give Party and two CWLS slots different chat colors. Confirm each translation matches the original color, appears on the same tabs and plays no second notification. Change one color and check again.
