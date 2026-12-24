@@ -34,8 +34,7 @@ internal sealed partial class LanguageBook
             var aliases = r.Aliases();
             foreach (var key in aliases)
             {
-                var identity = r.Local ? key : key.ToUpperInvariant();
-                if (!active.Add((identity, r.Encounter, r.Channel, r.Kind == RuleKind.Legacy ? RuleKind.Japanese : r.Kind)))
+                if (!active.Add(r.Identity(key)))
                     throw new InvalidDataException("Duplicate source in this scope. Edit the existing entry or change the scope.");
                 if (r.Local)
                 {
@@ -94,6 +93,12 @@ internal sealed partial class LanguageBook
     private static partial Regex Title();
     [GeneratedRegex(@"(?<![a-zA-Z0-9])(?:P3|1211)(?![a-zA-Z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex TeaCode();
+    [GeneratedRegex(@"(?<![A-Za-z0-9])P3(?![A-Za-z0-9])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ThirdPhase();
+    [GeneratedRegex(@"未来観測(?:α|β|アルファ|ベータ)")]
+    private static partial Regex Calibration();
+    [GeneratedRegex(@"(?<![a-zA-Z])(?:D[1-4]|H[12]|MT|ST)\s*(?:は|も)?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex RoleBeforeOffer();
 
     private static Encounter Named(string s)
     {
@@ -119,8 +124,14 @@ internal sealed partial class LanguageBook
         var name = Named(text);
         if ((int)name < 0 || name != Encounter.Any && duty != Encounter.Any && name != duty) return Encounter.Any;
         if (name != Encounter.Any) return name;
+        bool jagd = text.Contains("ヤ無視") || text.Contains("ヤークト無視") || text.Contains("ヤクト無視");
         bool tea = (text.Contains("ナイサイ") && text.Contains("時間停止")) ||
-            (text.Contains("停止") && text.Contains("ヒラ先") && text.Contains("断絶") && TeaCode().IsMatch(text));
+            (text.Contains("ヒラ先") && TeaCode().IsMatch(text) &&
+                (jagd || text.Contains("停止") && text.Contains("断絶"))) ||
+            (ThirdPhase().IsMatch(text) && (text.Contains("時空潜航") ||
+                text.Contains("断絶") && (text.Contains("飯RC", StringComparison.OrdinalIgnoreCase) || jagd))) ||
+            (Calibration().IsMatch(text) && (text.Contains("P4", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("大審判") || text.Contains("練習") || text.Contains("クリア")));
         bool fru = text.Contains("光と闇の竜詩") ||
             (text.Contains("竜詩") && text.Contains("結晶") && (text.Contains("から") || text.Contains("まで"))) ||
             (text.Contains("時間結晶") && (text.Contains("P4") || text.Contains("45ぬけ") || text.Contains("光の暴走")));
@@ -149,11 +160,16 @@ internal sealed partial class LanguageBook
         if (k.Text == "TEA" && !text.AsSpan(pos, 3).SequenceEqual("TEA")) return false;
         if (k.Text == "断絶" && (Han(text, pos - 1) ||
             Han(text, end) && !text.AsSpan(end).StartsWith("来") && !text.AsSpan(end).StartsWith("練習") &&
-            !text.AsSpan(end).StartsWith("安定"))) return false;
+            !text.AsSpan(end).StartsWith("安定") && !text.AsSpan(end).StartsWith("目指"))) return false;
         return k.Rule.Id switch
         {
-            "arms" or "nisi" or "healer" or "clumsy" or "clumsy-tank" or "supports" =>
+            "nisi" when k.Text == "ナイサイ" => !Kana(text, pos - 1) &&
+                (!Kana(text, end) || text.AsSpan(end).StartsWith("ヒラ先")),
+            "arms" or "healer" or "clumsy" or "clumsy-tank" or "supports" =>
                 !Kana(text, pos - 1) && !Kana(text, end),
+            "offer-role" when k.Text == "できます" => RoleBeforeOffer().IsMatch(text.AsSpan(0, pos)),
+            "ordinal" => pos > 0 && char.IsAsciiDigit(text[pos - 1]),
+            "food-rc" => pos > 0 && char.IsAsciiDigit(text[pos - 1]),
             "hand" => !Han(text, pos - 1),
             "tea" => !Kana(text, end),
             "payment" => payment ??= Payment.Explicit(text),
@@ -232,7 +248,10 @@ internal sealed partial class LanguageBook
                 {
                     var r = key.Rule;
                     if (r.Encounter != Encounter.Any && r.Encounter != encounter ||
-                        !Boundaries(text, i, key.Text) || !Allowed(key, text, i, outage, ref payment)) continue;
+                        !(Boundaries(text, i, key.Text) || r.Id == "food-rc" && key.Text == "飯RC" &&
+                            i + len < text.Length && char.IsAsciiDigit(text[i + len]) &&
+                            text.AsSpan(i + len + 1).StartsWith("飯")) ||
+                        !Allowed(key, text, i, outage, ref payment)) continue;
                     (hits ??= []).Add(new(i, key));
                     if (hits.Count >= 4096) break;
                 }

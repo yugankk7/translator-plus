@@ -16,7 +16,7 @@ internal static partial class RecordingJson
 
     public static byte[] Header(string version, DateTimeOffset now) => JsonSerializer.SerializeToUtf8Bytes(new
     {
-        type = "header", schema_version = 2, plugin_version = version, created_utc = now,
+        type = "header", schema_version = 2, plugin_version = version, build = "review-fixes.2", created_utc = now,
         prompts = new { p1 = new { version = "translation-v1", instructions = OpenAiTranslator.Instructions } }
     }, Json);
 
@@ -35,7 +35,7 @@ internal static partial class RecordingJson
     private static partial Regex PartyFinderLabel();
 
     // Only high-confidence, event-local name cues. Bare prose is ambiguous.
-    [GeneratedRegex(@"(?<![a-zA-Z'-])(?<player>[A-Z][a-zA-Z'-]{1,19}[ 　]+[A-Z][a-zA-Z'-]{1,19})(?:[ 　]*[@＠\ue000-\uf8ff][A-Za-z]{1,32}|(?=[ 　]*(?:さん|様|くん|ちゃん)))", RegexOptions.CultureInvariant, 100)]
+    [GeneratedRegex(@"(?<![a-zA-Z'-])(?<player>[A-Z][a-zA-Z'-]{1,19}[ 　]+[A-Z][a-zA-Z'-]{1,19})(?:[ 　]*[@＠\ue000-\uf8ff][A-Za-z]{1,32}|(?=[ 　]*(?:さん|様|くん|ちゃん|[をにがはとでのもへ])))", RegexOptions.CultureInvariant, 100)]
     private static partial Regex TypedPlayer();
 
     private sealed class Filter
@@ -71,10 +71,10 @@ internal static partial class RecordingJson
         private void Scan(string? text)
         {
             // Both name grammars require a space between the two parts. Most
-            // messages contain neither a listing label nor a world or honorific.
+            // messages contain neither a listing label nor a name cue.
             if (text == null || text.AsSpan().IndexOfAny(' ', '　') < 0) return;
             if (text.AsSpan().IndexOfAny('(', '（') >= 0) Collect(PartyFinderLabel().Matches(text));
-            if (text.AsSpan().IndexOfAny("@＠さ様くち") >= 0 ||
+            if (text.AsSpan().IndexOfAny("@＠さ様くちをにがはとでのもへ") >= 0 ||
                 text.AsSpan().IndexOfAnyInRange('\ue000', '\uf8ff') >= 0)
                 Collect(TypedPlayer().Matches(text));
         }
@@ -93,18 +93,25 @@ internal static partial class RecordingJson
 
         public string Hint(TranslationRequest input, int index)
         {
-            if (((input.Selection?.PrivateHints ?? 0) & (1UL << index)) == 0)
-                return Clean(input.Glossary[index])!;
-            Redacted = true;
-            return "[user hint omitted]";
+            if (((input.Selection?.PrivateHints ?? 0) & (1UL << index)) != 0)
+            {
+                Redacted = true;
+                return "[user hint omitted]";
+            }
+            // A coincidental player match in a reply must not corrupt a shipped
+            // mechanic name. Only the selected, public definitions qualify.
+            var hint = input.Glossary[index];
+            return Clean(hint, !ReferenceEquals(input.Selection?.Hints, input.Glossary))!;
         }
 
-        public string? Clean(string? value)
+        public string? Clean(string? value) => Clean(value, true);
+
+        private string? Clean(string? value, bool maskNames)
         {
             if (value == null) return null;
             var clean = Sensitive().Replace(value, "[redacted]");
             if (clean.Contains('@')) clean = Email().Replace(clean, "[redacted]");
-            if (players != null)
+            if (maskNames && players != null)
             {
                 clean = PartyFinderLabel().Replace(clean, "Party Finder ([player])");
                 clean = TypedPlayer().Replace(clean, "[player]");
@@ -123,9 +130,7 @@ internal static partial class RecordingJson
         if (input.Direction != Direction.Incoming || input.SourceLanguage != "Japanese" ||
             !input.TargetLanguage.Equals("English", StringComparison.OrdinalIgnoreCase) ||
             candidate == null) return null;
-        return JapaneseChat.Greeting().IsMatch(input.Text.Trim()) &&
-            JapaneseChat.Greeting().IsMatch(candidate.Trim()) && input.Text.Contains("よろしくお願いします") &&
-            candidate.Contains("よろしくお願いします")
+        return JapaneseChat.IsRequestGreeting(input.Text) && JapaneseChat.IsRequestGreeting(candidate)
             ? "possible_untranslated_greeting" : null;
     }
 
@@ -231,6 +236,7 @@ internal static partial class RecordingJson
             {
                 model = f.Clean(model), instructions_ref = "p1", store = false,
                 max_output_tokens = OpenAiTranslator.OutputLimit,
+                reasoning_effort = input.ReasoningEffort(model),
                 input = new
                 {
                     source_ref = sameSource ? "#/original" : null,
@@ -261,6 +267,14 @@ internal static partial class RecordingJson
             validation = t.ValidationError == null && t.Candidate == null ? null : new
             {
                 passed = t.ValidationError == null, reason = t.ValidationError,
+                payment_check = input.ProtectedSource == null ? null : t.ValidationError switch
+                {
+                    null => "restored",
+                    Payment.MarkerWarning => "markers",
+                    Payment.TermsWarning => "terms",
+                    "Numbers or roles changed." => "assignments",
+                    _ => "unverified"
+                },
                 review_hint = ReviewHint(input, candidate),
                 source_tokens = assignments ? RaidLanguage.Tokens(original).ToArray() : null,
                 candidate_tokens = assignments ? RaidLanguage.Tokens(f.Clean(candidate) ?? "").ToArray() : null

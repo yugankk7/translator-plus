@@ -17,6 +17,8 @@ internal sealed record LanguageRule(string Id, string Keys, string Meaning, Enco
     internal string[] Aliases() => Keys.Normalize(NormalizationForm.FormKC).Split('|', StringSplitOptions.TrimEntries);
     internal int Specificity => (Encounter != Encounter.Any ? 2 : 0) + (Channel != null ? 1 : 0);
     internal bool Japanese => Kind != RuleKind.English;
+    internal (string, Encounter, ChatChannel?, RuleKind) Identity(string alias) =>
+        (Local ? alias : alias.ToUpperInvariant(), Encounter, Channel, Kind == RuleKind.Legacy ? RuleKind.Japanese : Kind);
 
     private static bool Plain(string text, int limit) => text != null && text.Length <= limit &&
         ChatText.IsSafeLocal(text) && !text.Normalize(NormalizationForm.FormKC).TrimStart().StartsWith('/');
@@ -121,6 +123,37 @@ internal static class LanguageStorage
                     Channel = c.Channel switch { null => original.Channel, -1 => null, _ => (ChatChannel)c.Channel.Value },
                     Enabled = c.Enabled ?? original.Enabled, Plural = c.Plural ?? original.Plural
                 };
+            }
+            // An existing player alias can become a shipped default on upgrade.
+            // Resolve only inherited forms. Conflicts between explicit edits
+            // still fail validation, as do duplicate entries added in the editor.
+            var explicitForms = data.Changes.Where(c => c.Keys != null).Select(c => c.Id).ToHashSet();
+            var scoped = data.Changes.Where(c => c.Keys == null && (c.Encounter != null || c.Channel != null))
+                .Select(c => c.Id).ToHashSet();
+            HashSet<(string, Encounter, ChatChannel?, RuleKind)> reserved = [];
+            HashSet<(string, Encounter, ChatChannel?, RuleKind)> scopedForms = [];
+            foreach (var id in explicitForms.Concat(scoped))
+            {
+                var row = rules[id];
+                if (!row.Enabled || row.Kind == RuleKind.Food) continue;
+                if (row.Keys.Length > (row.Local ? 1500 : 520)) throw new InvalidDataException();
+                var target = explicitForms.Contains(id) ? reserved : scopedForms;
+                foreach (var alias in row.Aliases()) target.Add(row.Identity(alias));
+            }
+            if (reserved.Count > 0 || scopedForms.Count > 0)
+            {
+                foreach (var id in LanguageDefaults.All.Keys)
+                {
+                    var row = rules[id];
+                    if (!row.Enabled || explicitForms.Contains(id) || row.Kind == RuleKind.Food) continue;
+                    var keys = row.Aliases();
+                    // Changing the encounter alone still inherits future aliases.
+                    var available = keys.Where(k => !reserved.Contains(row.Identity(k)) &&
+                        (scoped.Contains(id) || !scopedForms.Contains(row.Identity(k)))).ToArray();
+                    if (available.Length == keys.Length) continue;
+                    rules[id] = available.Length == 0 ? row with { Enabled = false }
+                        : row with { Keys = string.Join('|', available) };
+                }
             }
             return new LanguageBook(rules.Values);
         }

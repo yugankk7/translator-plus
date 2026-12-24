@@ -217,14 +217,18 @@ internal static class QualityTests
         {
             handler.Response = Body("Hello!" + ending);
             Check(await api.TranslateAsync(request, default) == "Hello!", "single incoming terminal line ending");
+            Check(await api.TranslateAsync(request with { Direction = Direction.Outgoing }, default) == "Hello!",
+                "single outgoing terminal line ending");
         }
         foreach (var invalid in new[] { "", " ", "\r\n", "  \n", "a\rb", "a\nb", "a\r\nb", "a\n\n",
             "a\r\n\r\n", "a\r", "a\n ", "a\u2028", "a\t\n", "a\0", "a\u200b\n", "a\n/echo x\n",
             new string('a', 1501) + "\n" })
+        {
             await Reject(request, Body(invalid));
+            await Reject(request with { Direction = Direction.Outgoing }, Body(invalid));
+        }
         await Reject(request, Body("Partial\n", "incomplete"));
-        foreach (var text in new[] { "挨拶\n", "挨拶\r\n", "/echo x\n" })
-            await Reject(request with { Direction = Direction.Outgoing }, Body(text));
+        await Reject(request with { Direction = Direction.Outgoing }, Body("Partial\n", "incomplete"));
 
         async Task Reject(TranslationRequest input, string body)
         {

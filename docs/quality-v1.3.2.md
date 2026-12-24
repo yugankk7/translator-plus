@@ -1,6 +1,6 @@
-# TL+ v1.3.2 development notes
+# TL+ v1.3.2 translation guide
 
-This local build is based on v1.3.1. No published feed is required. Back up your configuration privately, disable other copies, extract the complete ZIP into its own folder and add the extracted TLPlus.dll to Dalamud's Dev Plugin Locations. Load only one copy.
+To update, refresh the [stable repository](../README.md#install-the-stable-release) in Dalamud and update TL+. Disable any development copy first. Existing settings carry over. The built-in glossary and dictionary work without any setup.
 
 ## Choose the right tool in Advanced
 
@@ -38,19 +38,38 @@ A matching duty row and current territory can identify TEA, FRU, DSR, TOP, UCoB 
 
 A combination such as `1211 ヒラ先 停止 断絶` supports TEA terminology. P3 alone is insufficient. Avoid treating communication outages as Wormhole. In FRU, the combination `竜詩から 結晶まで` supports Darklit Dragonsong and Crystallize Time. A bare 竜詩 or a DSR title alone does not. A conflicting duty or multiple named encounters may suppress fight-specific hints.
 
+Additional TEA evidence includes P3 with 時空潜航, P4 with 未来観測β, and a Jagd strategy with 1211 and ヒラ先. The glossary recognizes Inception Formation, Fate Calibration α and β, Almighty Judgment and the goal of reaching Wormhole in 断絶目指して. The Jagd hint includes the action to ignore the dolls. The guide forms りりど and リリド share the LilyDoll label. Guide hints supply no duty information.
+
+Standalone incoming Japanese Party lines such as `どまですっ`, `D2できます`, `〆ておきますね` and `継続RCします` have editable local translations. `D2できますか？` still goes through normal translation. Specific Hallowed Ground and Holmgang notices preserve literal sound-cue text in the local display. They never submit commands or play sounds.
+
+For incoming Party and PF in English, a recognized clock time is checked in position, including its minutes. `22時` can become `22:00`. Splitting `00:30` into two numbers or reversing recognized start and end cues fails validation. Outgoing validation remains strict.
+
+Only manual Party Finder requests on the exact model ID `gpt-6-luna` use `reasoning.effort = low`. The selected model and 500-token ceiling stay in place. An incomplete response with reason `max_output_tokens` can use the local PF reading below. Other listings get a specific notice. TL+ never displays a partial response or retries a manual request. Check model compatibility and completion rates in game.
+
 The glossary distinguishes ready-check ordering, attacking a shield, role coverage, Nisi apologies, guide names and assignment labels. Number and role checks catch many omissions and swaps, including adjacent labels. They cannot prove who covers whom when labels remain in order, verify the name of a guide, or decide whether a speaker is apologizing. An isolated greeting no longer draws in a previous introduction. A copied decorated greeting may receive an advisory recording flag. No new semantic retries are used.
+
+### Recovery on completed and incomplete replies
+
+- Completed replies can lose one terminal LF or CRLF before validation. A stray CR, second newline, embedded newline or other control still fails. Outgoing Japanese accepts the extra digit in `もう1回` or `あと1回` for an explicit “one more pull”, try, run or attempt with no other role or digit. The outgoing message still passes the command, byte length, Japanese script, assignment and destination checks.
+- For incoming Japanese Party messages in English, a single `回目` or `発目` count from 1 to 9 can match an English ordinal with a compatible noun. A single adjacent role can move with a recognized “with” or hit assignment. A question about starting a phase can put its role before that same phase. Multiple assignments, times and payments keep their existing checks. A single omitted trailing sound cue can reappear as local text if the remaining numbers and roles agree.
+- If the model exhausts its output budget or fails number and role checks, eligible English PF reads can show `[PF terms]` beside the original. This is a local reading of recognizable TEA terms or a clock deadline. It uses matching built-ins, preserves unknown wording and rechecks numbers, roles and clocks. User definitions never become literal instructions. The fallback excludes 万 payments and never reuses a partial reply, sends chat, retries or enters the session cache.
+- If no safe reading is possible, the normal error remains. A later manual click can request a fresh translation. Session cancellation, duplicate suppression and the outgoing priority slot are unchanged.
 
 ## Japanese payment notation
 
 Incoming Party and PF translations into English keep Japanese 万 amounts in the original notation, including full-width digits. The player sees `100万 on clear` for `クリア時100万` and `200万 per 1 food buff` for `1飯200万`. There is no automatic gil expansion. The original Japanese text remains available. Outgoing submissions keep the existing strict checks.
 
 - For supported amounts, TL+ sends temporary markers in the API source and restores the original text locally. Immediate clear conditions and compact food or run rates travel with the amount. The original message identifies the cache entry, so listings with identical masked text and different prices remain separate.
-- Validate the marker count and order, other numeric instructions, roles and recognizable conditions. One identifiable price returned in place of a marker can be replaced entirely by the original. If a single standalone rate or clear payment disappears, TL+ can append it in brackets when the remaining instructions agree and no competing price or terms appear. This uses no extra request.
+- `1周当たり80万 保証30万` and `1周あたり80万 保証30万` both restore as `80万 per 1 run 30万 guaranteed`. `80万/飯 クリア時+30万` keeps the food rate and clear bonus separate. A conflicting bonus label on a guarantee is rejected. An isolated clause such as `初回のみ５０万` stays in Japanese.
+- If a reply spells out a protected price, the reader also recognizes 萬, a “clear time” label before an explicit on-clear payment, a plus sign on an on-clear bonus and a slot separator such as `/D4`. Prices are restored from the original.
+- Validate the marker count and order, other numeric instructions, roles and recognizable conditions. One identifiable price returned in place of a marker can be replaced entirely by the original. If a single self-contained rate, clear payment, guarantee or supported Japanese clause disappears, TL+ can append it in brackets when the remaining instructions agree and no competing price or terms appear. This uses no extra request.
 - More than 12 amounts, conflicting conditions, damaged markers and ambiguous multiple offers can still prevent safe reconstruction. Explicit damage, item and real-currency quantities are excluded from masking. Dictionary translations still require matching values and terms. These checks cannot verify arbitrary agreements or identify every possible unit. Check the source before paying.
 
 ## Persistence and development checks
 
 Stable IDs identify shipped definitions. The optional versioned LanguageData value in the existing Dalamud configuration stores sparse field overrides, disabled entries and custom rows. Unmodified fields inherit updated defaults. Old configurations use built-ins immediately. An invalid or unsupported payload falls back to defaults and is preserved until a confirmed reset and Save. The draft and preview are transient. The matcher reads an in-memory snapshot with no disk access. No sharing, sync, import/export or automatic learning is included.
+
+If a custom entry or edited alias already occupies a newly shipped form in the same scope, the enabled player form takes precedence during load. The built-in keeps its other aliases or is disabled if none remain. Resolve the conflict in Advanced before restoring that default. Explicit duplicate edits still fail validation.
 
 Run from the repository root with the pinned Dalamud dependencies available. All automated translations use synthetic fixtures and mocked services.
 
@@ -78,4 +97,5 @@ The testing script stages files locally. The glossary benchmark measures indexin
 - [ ] Compare payment text, conditions, rates and roles against the original. Confirm that `クリア時100万` shows `100万 on clear` with no converted price. Try full-width digits, multiple offers and a pair of listings differing only by price. Check for visible placeholder text. Review guide spellings, Nisi apologies, coverage direction and both ready-check orders with a bilingual player.
 - [ ] Put a dictionary hit behind a slow incoming request. Verify ordering, duplicate suppression, cache invalidation, outgoing priority, cancellation on session changes and clean unload.
 - [ ] With permission, use synthetic names and a private test glossary. Confirm recording starts only after opt-in, excludes tells, omits user hints, distinguishes dictionary origins and preserves payment candidate versus display. Flush, inspect locally, then disable. Check that no new records are created.
+- [ ] Check the guide aliases after upgrading an edited configuration. Try a D2 offer and a D2 question in the preview. Verify a long PF listing on Luna and confirm ordinary requests still work on the other models.
 - [ ] Before returning to stable, disable the development copy, restore the private configuration backup if needed and verify that only one copy handles commands.

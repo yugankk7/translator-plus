@@ -79,6 +79,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         return new(direction, text, target, context, match.Hints, source)
         {
             Selection = match,
+            IsPartyFinder = channel == ChatChannel.PartyFinder,
             ProtectedSource = protect ? Payment.Protect(text) : null
         };
     }
@@ -348,6 +349,15 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
                 job.Result = Checked(job, result.Text, "api");
                 if (job.Result.Error == null) memory.Store(job.Key, result.Text!);
             }
+            // A manual PF read can still show terms from the original. Discard
+            // partial/invalid provider output and never cache the fallback.
+            if (job.Channel == ChatChannel.PartyFinder &&
+                (result.OutputLimit || job.Result.Error == "Numbers or roles changed.") &&
+                PartyFinderReading.Read(Book, job.Request) is { } reading)
+            {
+                job.Trace?.Ready("pf_terms", result.Text, result.OutputLimit ? null : job.Result.Error, reading);
+                job.Result = new(reading, null);
+            }
         }
     }
 
@@ -395,7 +405,8 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         if (job.Request.Direction == Direction.Incoming)
         {
             error = TranslationChecks.CheckLocal(job.Request.Text, text, job.Channel, job.Request.TargetLanguage,
-                out var display, job.Request.ProtectedSource != null);
+                out var display, job.Request.ProtectedSource != null,
+                job.Local == null && job.Request.SourceLanguage == "Japanese");
             if (error == null) text = display;
         }
         else error = ValidateOutgoing(job, text);
@@ -414,7 +425,7 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
         int length = job.Request.Text.Trim().Length;
         if (length <= 12 && result.Trim().Length > 24 + 6 * length)
             return "Translation is unusually long for this message.";
-        if (!RaidLanguage.PreservesAssignments(job.Request.Text, result))
+        if (!RaidLanguage.PreservesOutgoing(job.Request.Text, result, job.Request.TargetLanguage))
             return "Numbers or roles changed.";
         return null;
     }

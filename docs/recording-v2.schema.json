@@ -16,6 +16,7 @@
         "type": {"const": "header"},
         "schema_version": {"const": 2},
         "plugin_version": {"type": "string"},
+        "build": {"type": "string"},
         "created_utc": {"$ref": "#/$defs/time"},
         "prompts": {
           "type": "object", "additionalProperties": false, "required": ["p1"],
@@ -59,6 +60,7 @@
           "type": "object", "additionalProperties": false, "required": ["passed"],
           "properties": {
             "passed": {"type": "boolean"}, "reason": {"type": "string"},
+            "payment_check": {"enum": ["restored", "markers", "terms", "assignments", "unverified"]},
             "review_hint": {"const": "possible_untranslated_greeting"},
             "source_tokens": {"$ref": "#/$defs/strings"}, "candidate_tokens": {"$ref": "#/$defs/strings"}
           }
@@ -73,6 +75,7 @@
       "required": ["model", "instructions_ref", "store", "max_output_tokens", "input"],
       "properties": {
         "model": {"type": "string"}, "instructions_ref": {"const": "p1"}, "store": {"const": false},
+        "reasoning_effort": {"const": "low"},
         "max_output_tokens": {"const": 500},
         "input": {
           "type": "object", "additionalProperties": false, "required": ["recent_context", "omitted_context_count", "glossary"],
@@ -147,7 +150,7 @@
       "type": "object", "additionalProperties": false, "required": ["source", "outcome", "review_status"],
       "properties": {
         "dictionary_origin": {"enum": ["BuiltIn", "Modified", "Custom"]},
-        "source": {"enum": ["api", "session_cache", "local_dictionary", "none"]},
+        "source": {"enum": ["api", "session_cache", "local_dictionary", "pf_terms", "none"]},
         "outcome": {"enum": ["displayed", "submitted", "submission_uncertain", "rejected", "cancelled",
           "expired", "failed", "skipped", "recording_stopped"]},
         "reason": {"type": "string"}, "text_ref": {"oneOf": [{"$ref": "#/$defs/pointer"}, {"const": "#/display"}]},

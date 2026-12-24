@@ -317,6 +317,8 @@ internal static class RecordingTests
         clock.Advance(31);
         engine.Incoming(Shout, "Player Name", "練習募集 https://example.org/private");
         await Until(() => port.Errors.Count == 2, engine);
+        Check(port.Errors.Last().Contains("500-token limit") && !port.Errors.Last().Contains("Recruiting"),
+            "fixed, safe output limit notice");
         handler.Response = Success("Welcome");
         engine.TranslateListing("Player Name", "募集です");
         await Until(() => port.Local.Count == 4, engine);

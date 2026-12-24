@@ -4,6 +4,8 @@ using System.Text.Json;
 
 namespace TLPlus.Core;
 
+internal sealed class OutputLimitException : InvalidOperationException;
+
 // Only these fixed strings reach native chat. Provider bodies, exception
 // messages, paths, message text and credentials must never be echoed.
 internal static class TranslationFailure
@@ -13,6 +15,7 @@ internal static class TranslationFailure
 
     public static string Describe(Exception error) => error switch
     {
+        OutputLimitException => $"The model reached the {OpenAiTranslator.OutputLimit}-token limit before finishing. Try another model in /tl.",
         CryptographicException => "Cannot read the saved key. Replace it in /tl on this Windows account.",
         OperationCanceledException or TimeoutException => Timeout,
         HttpRequestException http => http.StatusCode switch

@@ -64,7 +64,8 @@ internal sealed class TranslationTrace
         int cost = 4608 + 2 * (input.Text.Length + input.SourceLanguage.Length + input.TargetLanguage.Length);
         // Retain the actual request and a separate local display for protected payments.
         if (input.ProtectedSource is { } masked) cost += 32 + 2 * masked.Length;
-        if (input.Text.Contains('万')) cost += 3040;
+        if (channel == ChatChannel.PartyFinder || input.Text.Contains('万') ||
+            input.Text.Contains("<se.", StringComparison.OrdinalIgnoreCase)) cost += 3040;
         foreach (var text in input.Context) cost += 32 + 2 * text.Length;
         foreach (var text in input.Glossary) cost += 32 + 2 * text.Length;
         if (writer.Reserve(cost))
