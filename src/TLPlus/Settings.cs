@@ -21,6 +21,13 @@ public sealed class Settings : IPluginConfiguration
     // Serialized separately so a bad language definition cannot prevent loading other preferences.
     public string? LanguageData;
 
+    internal Settings WithLanguage(string? data)
+    {
+        var copy = (Settings)MemberwiseClone();
+        copy.LanguageData = data;
+        return copy;
+    }
+
     public string? ReadKey()
     {
         if (ProtectedKey == null) return null;
@@ -83,17 +90,19 @@ internal sealed class SettingsWindow : M3ShellWindow
     private readonly Action<Settings> save;
     private readonly Func<RecordingWriter?> recorder;
     private readonly Func<string> recordingFolder;
+    private readonly Action<LanguageBook> saveLibrary;
     private LanguageEditor? language;
     private bool improvement;
     private Task<bool>? opening;
     private int accent;
     private static readonly uint[] Colors = [0x4285D4, 0x935ACD, 0x009688, 0xDB6257];
 
-    public SettingsWindow(Action<Settings> save, Func<RecordingWriter?> recorder, Func<string> recordingFolder)
+    public SettingsWindow(Action<Settings> save, Action<LanguageBook> saveLibrary, Func<RecordingWriter?> recorder, Func<string> recordingFolder)
         : base("TL+ settings", "tlplus", "TL+", "TL+", new(820, 600),
             new WindowSizeConstraints { MinimumSize = new(520, 380), MaximumSize = new(4096, 4096) })
     {
         this.save = save;
+        this.saveLibrary = saveLibrary;
         this.recorder = recorder;
         this.recordingFolder = recordingFolder;
         AddPage(new("general", "General", FontAwesomeIcon.Cog, "", "Translation and OpenAI access", General));
@@ -101,7 +110,7 @@ internal sealed class SettingsWindow : M3ShellWindow
         AddPage(new("outgoing", "Outgoing", FontAwesomeIcon.ArrowUp, "", "Translate and send with /tl", Outgoing));
         AddPage(new("recording", "Recording", FontAwesomeIcon.Database, "", "Translation improvement", Recording));
         AddPage(new("appearance", "Appearance", FontAwesomeIcon.Palette, "", "Customize TL+", Appearance));
-        AddPage(new("advanced", "Advanced", FontAwesomeIcon.Book, "", "Translation preferences", Advanced));
+        AddPage(new("advanced", "Library", FontAwesomeIcon.Book, "", "Translation Library and Local Dictionary", Advanced));
     }
 
     private byte incomingCwls;
@@ -116,7 +125,7 @@ internal sealed class SettingsWindow : M3ShellWindow
         if (IsOpen) return;
         accent = Math.Clamp(current.Accent, 0, Colors.Length - 1);
         ApplyAccent();
-        language = new LanguageEditor(current.LanguageData, book, warning);
+        language ??= new LanguageEditor(current.LanguageData, book, warning, saveLibrary);
         var options = current.Translation;
         enabled = current.Enabled;
         improvement = current.TranslationImprovementMode;
@@ -139,7 +148,7 @@ internal sealed class SettingsWindow : M3ShellWindow
     public override void OnClose()
     {
         key = "";
-        language = null;
+        if (language?.Saving != true) language = null;
         base.OnClose();
     }
 
@@ -271,10 +280,30 @@ internal sealed class SettingsWindow : M3ShellWindow
         Actions();
     }
 
+    private bool libraryRequested;
+    internal void ShowLibrary() => libraryRequested = true;
+
+    // RebornMaterial checks the native ImGui frame when switching pages.
+    internal void ApplyNavigation()
+    {
+        if (!libraryRequested || !IsOpen) return;
+        libraryRequested = false;
+        ShowPage("advanced");
+        language?.ShowLibrary();
+    }
+
+    internal void FinishLibrarySave()
+    {
+        if (language?.Saving != true) return;
+        language.FinishPending();
+        if (!IsOpen && !language.Saving) language = null;
+    }
+
+    internal void SyncLibrary(LanguageBook next) => language?.Sync(next);
+
     private void Advanced()
     {
         language?.Draw();
-        Actions();
     }
 
     private void Actions()
@@ -290,7 +319,7 @@ internal sealed class SettingsWindow : M3ShellWindow
     {
         if (language?.Editing == true)
         {
-            error = "Apply or cancel the entry in Advanced before saving.";
+            error = "Finish or cancel the edit in Library before saving.";
             return;
         }
         if (!forget && !Enum.IsDefined((IncomingScope)scope))

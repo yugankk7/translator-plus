@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "booklet": {
+    "id": "57eac50af64947a9891f637e2465c926",
+    "name": "Housing visits",
+    "shorthand": "visits",
+    "category": "Housing",
+    "description": "Phrases for arranging a visit to a player home.",
+    "author": "TL+ example",
+    "version": "1.0",
+    "enabled": true,
+    "encounter": ""
+  },
+  "entries": [
+    {
+      "id": "26499187104641dab3bdcb9d89dc64bf",
+      "english": ["guestbook", "message book"],
+      "japanese": ["交流帳", "メッセージブック"],
+      "meaning": "Guestbook for leaving messages",
+      "context": "Visitors can leave a note for the owner.",
+      "enabled": true
+    },
+    {
+      "id": "d59c74675eec4a898dc5010cc5fa7cac",
+      "english": ["open house"],
+      "japanese": ["見学自由"],
+      "meaning": "Visitors can look around freely.",
+      "enabled": true
+    }
+  ]
+}

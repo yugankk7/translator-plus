@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TL+ booklet v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "booklet", "entries"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "booklet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "shorthand"],
+      "properties": {
+        "id": {
+          "anyOf": [
+            { "$ref": "#/$defs/customId" },
+            { "enum": ["general", "pf", "raid", "ucob", "uwu", "tea", "dsr", "top", "fru", "personal"] }
+          ]
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "shorthand": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 48, "default": "Custom" },
+        "description": { "type": "string", "maxLength": 320, "default": "" },
+        "author": { "type": "string", "maxLength": 64, "default": "" },
+        "version": { "type": "string", "minLength": 1, "maxLength": 32, "default": "1.0" },
+        "enabled": { "type": "boolean", "default": true },
+        "encounter": { "type": "string", "maxLength": 64, "default": "" }
+      }
+    },
+    "entries": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "english", "japanese", "meaning"],
+        "properties": {
+          "id": {
+            "anyOf": [
+              { "$ref": "#/$defs/customId" },
+              { "type": "string", "pattern": "^[a-z0-9-]{1,31}$", "description": "Existing TL+ factory entry ID in its original booklet only." }
+            ]
+          },
+          "english": { "$ref": "#/$defs/forms" },
+          "japanese": { "$ref": "#/$defs/forms" },
+          "meaning": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "context": { "type": "string", "maxLength": 240, "default": "" },
+          "enabled": { "type": "boolean", "default": true },
+          "encounter": { "enum": ["", "Any", "TEA", "FRU", "DSR", "TOP", "UCoB", "UWU"], "default": "" },
+          "distinctive": { "type": "boolean", "default": false }
+        },
+        "anyOf": [
+          { "properties": { "english": { "minItems": 1 } } },
+          { "properties": { "japanese": { "minItems": 1 } } }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "customId": { "type": "string", "pattern": "^[a-fA-F0-9]{32}$" },
+    "forms": {
+      "type": "array",
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[^|]+$" }
+    }
+  }
+}

@@ -20,7 +20,7 @@ internal static partial class PartyFinderReading
             request.Text.Contains("TLAMT", StringComparison.OrdinalIgnoreCase)) return null;
         try
         {
-            var text = request.Text.Normalize(NormalizationForm.FormKC);
+            var text = GlossaryText.Normalize(request.Text);
             if (text.Length > 1000 || !ChatText.IsSafeLocal(text)) return null;
             List<MatchDetail> details = [];
             book.Select(text, ChatChannel.PartyFinder, Direction.Incoming, "auto", "English", [], details: details);

@@ -6,11 +6,11 @@ using TLPlus.Core;
 
 namespace TLPlus;
 
-// Draft state belongs to a single settings opening. No game, API, recording or
-// live engine references. Only the main settings Save handler persists the draft.
-internal sealed class LanguageEditor
+// Only an explicit edit or toggle publishes a snapshot. Unsaved fields in
+// other settings pages are independent of library transactions.
+internal sealed partial class LanguageEditor
 {
-    private static readonly M3Segment[] Sections = [new("Translation Glossary"), new("Local Dictionary")];
+    private static readonly M3Segment[] Sections = [new("Translation Library"), new("Local Dictionary")];
     private static readonly string[] Origins = ["All origins", "Built-in", "Modified", "Custom"];
     private static readonly string[] Duties = Enum.GetNames<Encounter>();
     private static readonly string[] Filters = ["All encounters", "General", .. Duties.Skip(1)];
@@ -20,6 +20,11 @@ internal sealed class LanguageEditor
     private static readonly string[] Pairs = ["Japanese → English", "English → Japanese"];
     private static readonly string[] Routes = ["Incoming", "Outgoing /tl", "Party Finder"];
     private readonly string? original;
+    private readonly Action<LanguageBook>? publish;
+    private string english = "", japanese = "", contextText = "";
+    private bool distinctive;
+    private LanguageRule? checkedEntry;
+    private Overlap[] overlaps = [];
     private string? warning;
     private string message = "", query = "";
     private int section, origin, encounter, scope;
@@ -35,7 +40,11 @@ internal sealed class LanguageEditor
     private readonly List<MatchDetail> details = [];
     private string normalized = "", output = "";
     internal LanguageBook Draft { get; private set; }
-    internal bool Editing => edit != null;
+    private Task<LanguageBook>? rebuilding;
+    private LanguageBook? baseline;
+    private Action? afterSave;
+    internal bool Saving => rebuilding != null;
+    internal bool Editing => edit != null || editingBook != null || sharing || Saving;
 
     internal LanguageEditor(string? saved)
     {
@@ -44,41 +53,97 @@ internal sealed class LanguageEditor
     }
 
     // The active book is immutable. Share it until a draft edit creates a new snapshot.
-    internal LanguageEditor(string? saved, LanguageBook current, string? loadWarning)
+    internal LanguageEditor(string? saved, LanguageBook current, string? loadWarning, Action<LanguageBook>? publish = null)
     {
         original = saved;
+        this.publish = publish;
         Draft = current;
         warning = loadWarning;
     }
 
     internal string? Save() => dirty ? LanguageStorage.Save(Draft) : original;
 
-    private bool Replace(IEnumerable<LanguageRule> rules)
+    internal void Sync(LanguageBook next)
+    {
+        Draft = next;
+        dirty = true;
+        visible = null;
+        overview = null;
+        checkedEntry = null;
+        lastPreview = "";
+        message = "";
+    }
+
+    private bool Change(Func<LanguageBook> change)
     {
         try
         {
-            Draft = new LanguageBook(rules);
-            dirty = true;
-            visible = null;
-            lastPreview = "";
-            message = "";
+            var candidate = change();
+            publish?.Invoke(candidate);
+            Sync(candidate);
             return true;
         }
         catch (InvalidDataException e) { message = e.Message; }
         catch (ArgumentException) { message = "Invalid text. Check the source and translation."; }
+        catch (Exception) { message = "Could not save to plugin storage. The change was not applied."; }
         return false;
     }
 
-    internal bool Apply(LanguageRule row) => Replace(Draft.Rules.Any(r => r.Id == row.Id)
-        ? Draft.Rules.Select(r => r.Id == row.Id ? row : r) : Draft.Rules.Append(row));
+    // Workers receive immutable definitions only. Apply and persistence belong
+    // to the framework thread. A command can supersede an in-progress rebuild.
+    private bool Rebuild(Func<LanguageBook, LanguageBook> build, Action? done = null, bool large = false)
+    {
+        var snapshot = Draft;
+        if (Saving) return false;
+        if (publish != null && (large || snapshot.Rules.Length > 500))
+        {
+            baseline = snapshot;
+            afterSave = done;
+            rebuilding = Task.Run(() => build(snapshot));
+            return true;
+        }
+        if (!Change(() => build(snapshot))) return false;
+        done?.Invoke();
+        return true;
+    }
 
-    internal bool Restore(LanguageRule row) => LanguageDefaults.All.TryGetValue(row.Id, out var factory)
-        ? Apply(factory) : Replace(Draft.Rules.Where(r => r.Id != row.Id));
+    internal void FinishPending()
+    {
+        if (rebuilding is not { IsCompleted: true } task) return;
+        var originalBook = baseline;
+        var done = afterSave;
+        rebuilding = null;
+        baseline = null;
+        afterSave = null;
+        if (Draft != originalBook)
+        {
+            _ = task.Exception;
+            message = "The library changed during this edit. Review it and save again.";
+            return;
+        }
+        if (Change(() => task.GetAwaiter().GetResult())) done?.Invoke();
+    }
+
+    internal bool Apply(LanguageRule row, Action? done = null) => Rebuild(book =>
+        book.WithRules(book.Rules.Any(r => r.Id == row.Id)
+            ? book.Rules.Select(r => r.Id == row.Id ? row : r) : book.Rules.Append(row)), done);
+
+    internal bool Restore(LanguageRule row, Action? done = null) => LanguageDefaults.All.TryGetValue(row.Id, out var factory)
+        ? Apply(factory, done) : Rebuild(book => book.WithRules(book.Rules.Where(r => r.Id != row.Id)), done);
 
     private void Start(LanguageRule r)
     {
         edit = r;
         keys = r.Keys;
+        if (!r.Local)
+        {
+            var forms = r.Forms();
+            english = string.Join('|', forms.English);
+            japanese = string.Join('|', forms.Japanese);
+            contextText = r.Context;
+            distinctive = r.Distinctive;
+            checkedEntry = null;
+        }
         meaning = r.Meaning;
         plural = r.Plural ?? "";
         editEnabled = r.Enabled;
@@ -97,6 +162,7 @@ internal sealed class LanguageEditor
 
     internal void Draw()
     {
+        if (Saving) { ImGui.TextDisabled("Saving library…"); return; }
         if (warning != null)
         {
             ImGui.TextWrapped(warning);
@@ -104,10 +170,9 @@ internal sealed class LanguageEditor
                 confirm = M3Widgets.Button("recover", "Reset language data…");
             else
             {
-                if (M3Widgets.Button("reset", "Discard unreadable data on Save", M3ButtonStyle.Danger))
+                if (M3Widgets.Button("reset", "Discard unreadable data", M3ButtonStyle.Danger))
                 {
-                    warning = null;
-                    dirty = true;
+                    if (Change(() => LanguageBook.Default)) warning = null;
                     confirm = false;
                 }
                 if (M3Widgets.Button("keep", "Keep saved data")) confirm = false;
@@ -115,10 +180,11 @@ internal sealed class LanguageEditor
             return;
         }
         if (edit != null) Editor();
+        else if (editingBook != null) Metadata();
+        else if (sharing) Share();
         else if (preview) Preview();
         else Browse();
-        if (message != "") ImGui.TextWrapped(message);
-        if (dirty) ImGui.TextWrapped("Unsaved language changes. Save resets the session and cancels pending translations.");
+        if (message != "") Wrapped(message);
     }
 
     private void Browse()
@@ -127,51 +193,95 @@ internal sealed class LanguageEditor
         if (next != section)
         {
             section = next;
-            visible = null;
-            scope = 0;
-            confirm = false;
-            message = "";
+            ResetFilters();
         }
         bool local = section == 1;
         ImGui.TextWrapped(local
-            ? "Whole incoming messages only. Matches use no API calls. Original lines can still supply later chat context."
-            : "Shared by all modes including /tl. Matching terms and meanings may be sent to OpenAI. Keep personal details out.");
-        if (M3Widgets.SearchField("find", "Search source, aliases or meaning", ref query, Width, 256)) visible = null;
-        if (M3Widgets.Button("add", "Add", M3ButtonStyle.Filled))
-            Start(new(Guid.NewGuid().ToString("N"), "", "", Kind: local ? RuleKind.Japanese : RuleKind.Term));
-        ImGui.SameLine();
-        if (M3Widgets.Button("filter", filters ? "Hide filters" : "Filters")) filters = !filters;
-        Beside(340);
-        if (M3Widgets.Button("test", "Test message")) { preview = true; message = ""; }
-        if (filters)
+            ? "Exact incoming messages bypass the API. Original lines can still supply later chat context."
+            : "Matching terms and guidance may go to OpenAI. Keep private information out of entries.");
+        ImGui.TextDisabled("Changes save immediately and reset the translation session.");
+        if (M3Widgets.SearchField("find", selected == null && !local ? "Search the entire library" :
+            "Search terms, aliases, meanings and context", ref query, Width, 256)) visible = null;
+        if (!local && selected != null && Draft.Booklets.TryGetValue(selected, out var current))
         {
-            if (M3Widgets.RowCombo("Origin", ref origin, Origins)) visible = null;
-            if (M3Widgets.RowCombo("Encounter", ref encounter, Filters)) visible = null;
-            if (local && M3Widgets.RowCombo("Channel", ref scope, ["All channels", .. Scopes])) visible = null;
+            BookActions(current);
+            if (selected == null) return;
         }
-        visible ??= Filter(Draft, local, query, origin, encounter, scope);
-        ImGui.TextDisabled($"{visible.Length:N0} entries");
-        Table(visible);
-        if (!confirm)
+        if (local || selected != null)
         {
-            if (M3Widgets.Button("restore-all", "Restore built-ins…", M3ButtonStyle.Text)) confirm = true;
+            if (M3Widgets.Button("add", "Add entry", M3ButtonStyle.Filled))
+                Start(new(Booklet.NewId(), "", "", Kind: local ? RuleKind.Japanese : RuleKind.Term,
+                    BookletId: local ? null : selected));
         }
         else
         {
-            int count = Draft.Rules.Count(r => r.Local == local && r.Origin == Origin.Modified);
-            ImGui.TextWrapped($"Reset {count} modified defaults on this tab? Custom entries will be kept.");
+            if (M3Widgets.Button("new", "New booklet", M3ButtonStyle.Filled)) EditBook(new(Booklet.NewId(), "", ""));
+            Beside(220);
+            if (M3Widgets.Button("import", "Import")) BeginShare(null);
+        }
+        Beside(310);
+        if (M3Widgets.Button("filter", filters ? "Hide filters" : "Filters"))
+        {
+            filters = !filters;
+            if (!filters) ClearFilters();
+        }
+        Beside(490);
+        if (M3Widgets.Button("test", "Context preview")) { preview = true; message = ""; }
+        if (filters)
+        {
+            if (M3Widgets.RowCombo("Entry origin", ref origin, Origins)) visible = null;
+            if (M3Widgets.RowCombo("Encounter", ref encounter, Filters)) visible = null;
+            if (local)
+            {
+                if (M3Widgets.RowCombo("Channel", ref scope, ["All channels", .. Scopes])) visible = null;
+            }
+            else
+            {
+                if (M3Widgets.RowCombo("Booklet", ref state, ["All", "Enabled", "Disabled"])) visible = null;
+                if (M3Widgets.RowCombo("Booklet origin", ref bookOrigin, Origins)) visible = null;
+                if (M3Widgets.TextField("category", "Category", ref category, Width, 48)) visible = null;
+            }
+        }
+        if (!local && selected == null && query.Length == 0 && !filters)
+        {
+            Overview();
+            return;
+        }
+        visible ??= local ? Filter(Draft, true, query, origin, encounter, scope) :
+            Filter(Draft, false, query, origin, encounter, 0).Where(r =>
+            {
+                var b = Draft.Booklets[r.BookId];
+                return (selected == null || b.Id == selected) && (state == 0 || b.Enabled == (state == 1)) &&
+                    (bookOrigin == 0 || bookOrigin == (int)Draft.BookletOrigin(b) + 1) &&
+                    (category == "" || b.Category.Contains(category, StringComparison.OrdinalIgnoreCase));
+            }).ToArray();
+        ImGui.TextDisabled($"{visible.Length:N0} entries");
+        Table(visible);
+        if (!local) return;
+        if (!confirm)
+        {
+            if (M3Widgets.Button("restore-all", "Restore dictionary defaults…", M3ButtonStyle.Text)) confirm = true;
+        }
+        else
+        {
+            ImGui.TextWrapped("Reset modified defaults? Custom dictionary entries will be kept.");
             if (M3Widgets.Button("restore", "Restore defaults", M3ButtonStyle.Danger))
             {
-                Replace(Draft.Rules.Select(r => r.Local == local && LanguageDefaults.All.TryGetValue(r.Id, out var d) ? d : r));
+                Rebuild(book => book.WithRules(book.Rules.Select(r =>
+                    r.Local && LanguageDefaults.All.TryGetValue(r.Id, out var d) ? d : r)));
                 confirm = false;
             }
-            ImGui.SameLine();
+            Beside(300);
             if (M3Widgets.Button("no", "Keep edits")) confirm = false;
         }
     }
 
     internal static LanguageRule[] Filter(LanguageBook book, bool local, string query, int origin, int encounter, int scope)
     {
+        if (!local)
+            return book.Search(query).Where(r => (origin == 0 || origin == (int)r.Origin + 1) &&
+                (encounter == 0 || book.ScopeOf(r).Equals(encounter == 1 ? "" : Duties[encounter - 1],
+                    StringComparison.OrdinalIgnoreCase))).ToArray();
         if (!query.IsNormalized(NormalizationForm.FormKC)) query = query.Normalize(NormalizationForm.FormKC);
         return book.Rules.Where(r => r.Local == local && (origin == 0 || origin == (int)r.Origin + 1) &&
             (encounter == 0 || encounter == (int)r.Encounter + 1) && (scope == 0 || scope == ((int?)r.Channel ?? -1) + 2) &&
@@ -196,7 +306,7 @@ internal sealed class LanguageEditor
 
     private void Table(LanguageRule[] rows)
     {
-        bool wide = Width > 490 * Scale;
+        bool wide = Width > 530 * Scale;
         using var style = M3Table.PushStyle();
         float height = Math.Clamp(ImGui.GetContentRegionAvail().Y - 145 * Scale, 145 * Scale, 480 * Scale);
         if (!ImGui.BeginTable("entries", wide ? 6 : 4, ImGuiTableFlags.ScrollY | ImGuiTableFlags.RowBg |
@@ -207,7 +317,7 @@ internal sealed class LanguageEditor
         ImGui.TableSetupColumn(section == 0 ? "Meaning" : "Translation", ImGuiTableColumnFlags.WidthStretch, 1.3f);
         if (wide)
         {
-            ImGui.TableSetupColumn("Scope", ImGuiTableColumnFlags.WidthFixed, 78 * Scale);
+            ImGui.TableSetupColumn(section == 0 ? "Booklet" : "Scope", ImGuiTableColumnFlags.WidthFixed, 112 * Scale);
             ImGui.TableSetupColumn("Origin", ImGuiTableColumnFlags.WidthFixed, 72 * Scale);
         }
         ImGui.TableSetupColumn("Edit", ImGuiTableColumnFlags.WidthFixed, 62 * Scale);
@@ -229,8 +339,13 @@ internal sealed class LanguageEditor
                     if (r.Channel is { } c) context = (c.Label() + " " + context).TrimEnd();
                     if (context == "") context = r.Local ? "Chat" : "General";
                     string from = Origins[(int)r.Origin + 1];
-                    Cell(r.Keys);
-                    Cell(r.Meaning);
+                    if (!r.Local)
+                    {
+                        var b = Draft.Booklets[r.BookId];
+                        context = $"{(b.Enabled ? "On" : "Off")} · {b.Name}";
+                    }
+                    Cell(!wide && !r.Local ? $"{context} · {r.Keys}" : r.Keys);
+                    Cell(r.Meaning + (r.Context.Length == 0 ? "" : " · " + r.Context));
                     if (wide) { Cell(context); Cell(from); }
                     else if (ImGui.IsItemHovered()) ImGui.SetTooltip($"{context} · {from}");
                     ImGui.TableNextColumn();
@@ -251,8 +366,13 @@ internal sealed class LanguageEditor
         bool user = r.Origin == Origin.Custom;
         M3Widgets.RowSwitch("Enabled", ref editEnabled, Origins[(int)r.Origin + 1]);
         if (pattern) ImGui.TextWrapped("Food question pattern · もう1飯いけますか？ through 9 buffs. Keep {n} in each translation.");
-        else M3Widgets.TextField("forms", r.Local ? "Whole message" : "Source term and aliases", ref keys, Width,
-            r.Local ? 1500 : 520, "Separate up to 8 forms with |. Only these forms trigger a match.");
+        else if (r.Local) M3Widgets.TextField("forms", "Whole message", ref keys, Width, 1500, "Separate up to 8 forms with |.");
+        else
+        {
+            Wrapped(Draft.Booklets[r.BookId].Name + " · Separate aliases with |. Either language can be left blank.");
+            M3Widgets.TextField("english", "English term | aliases", ref english, Width, 520);
+            M3Widgets.TextField("japanese", "Japanese term | aliases", ref japanese, Width, 520);
+        }
         M3Widgets.TextField("meaning", pattern ? "Singular" : r.Local ? "Translation" : "Meaning", ref meaning, Width,
             r.Local ? 1500 : 160);
         if (pattern) M3Widgets.TextField("plural", "Plural", ref plural, Width, 1500);
@@ -262,24 +382,40 @@ internal sealed class LanguageEditor
             M3Widgets.RowCombo("Language", ref editPair, Pairs, enabled: user);
             M3Widgets.RowCombo("Channel", ref editChannel, Scopes, "Any chat excludes Party Finder.");
         }
-        else ImGui.TextWrapped("Used as reference data across all modes. Adding an English alias also matches that spelling.");
+        else
+        {
+            M3Widgets.TextField("context", "Context (optional)", ref contextText, Width, 240);
+            M3Widgets.RowSwitch("Distinctive mechanic", ref distinctive, "A match can identify the associated encounter.");
+        }
         M3Widgets.RowCombo("Encounter", ref editEncounter, Duties);
+        var candidate = r with
+        {
+            Keys = keys.Trim(), Meaning = meaning.Trim(), Enabled = editEnabled,
+            Encounter = (Encounter)editEncounter, Channel = editChannel == 0 ? null : (ChatChannel)(editChannel - 1),
+            Kind = user && r.Local ? editPair == 0 ? RuleKind.Japanese : RuleKind.English : r.Kind,
+            Plural = pattern ? plural.Trim() : null
+        };
+        if (!r.Local)
+        {
+            var old = r.Forms();
+            if (english != string.Join('|', old.English) || japanese != string.Join('|', old.Japanese))
+            {
+                string[] en = string.IsNullOrWhiteSpace(english) ? [] : english.Split('|', StringSplitOptions.TrimEntries);
+                string[] jp = string.IsNullOrWhiteSpace(japanese) ? [] : japanese.Split('|', StringSplitOptions.TrimEntries);
+                candidate = candidate with { Keys = string.Join('|', en.Concat(jp)), EnglishCount = en.Length };
+            }
+            candidate = candidate with { Context = contextText.Trim(), Distinctive = distinctive };
+            if (Warnings(candidate)) return;
+            if (r.Encounter == Encounter.Any && Draft.Booklets[r.BookId].Encounter.Length > 0)
+                Wrapped("Booklet encounter · " + Draft.Booklets[r.BookId].Encounter);
+        }
         if (LanguageDefaults.All.TryGetValue(r.Id, out var factory))
             Wrapped($"Default · {factory.Keys} → {factory.Meaning}");
-        if (M3Widgets.Button("apply", "Apply to draft", M3ButtonStyle.Filled))
-        {
-            if (Apply(r with
-            {
-                Keys = keys.Trim(), Meaning = meaning.Trim(), Enabled = editEnabled,
-                Encounter = (Encounter)editEncounter, Channel = editChannel == 0 ? null : (ChatChannel)(editChannel - 1),
-                Kind = user && r.Local ? editPair == 0 ? RuleKind.Japanese : RuleKind.English : r.Kind,
-                Plural = pattern ? plural.Trim() : null
-            })) edit = null;
-        }
+        if (M3Widgets.Button("apply", "Save entry", M3ButtonStyle.Filled)) Apply(candidate, () => edit = null);
         Beside(260);
         if (M3Widgets.Button("dismiss", "Cancel edit")) { edit = null; message = ""; }
-        if (Draft.Rules.Any(x => x.Id == r.Id) && M3Widgets.Button("revert", user ? "Delete from draft" :
-            "Restore default", user ? M3ButtonStyle.Danger : M3ButtonStyle.Text) && Restore(r)) edit = null;
+        if (Draft.Rules.Any(x => x.Id == r.Id) && M3Widgets.Button("revert", user ? "Delete entry" :
+            "Restore default", user ? M3ButtonStyle.Danger : M3ButtonStyle.Text)) Restore(r, () => edit = null);
     }
 
     private static void Wrapped(string text)
@@ -292,7 +428,7 @@ internal sealed class LanguageEditor
     private void Preview()
     {
         if (M3Widgets.Button("back", "Back to entries", M3ButtonStyle.Text)) preview = false;
-        ImGui.TextWrapped("Offline preview · Assumes live channel and language filters passed. Uses this draft without history, cache, recording or API calls.");
+        ImGui.TextWrapped("Offline preview · Assumes live channel and language filters passed. Uses the library without history, cache, recording or API calls.");
         bool refresh = M3Widgets.RowCombo("Route", ref route, Routes);
         if (route == 0)
         {
@@ -324,17 +460,19 @@ internal sealed class LanguageEditor
         }
         if (previewError.Length != 0) { ImGui.TextWrapped(previewError); return; }
         if (result == null) return;
-        ImGui.TextWrapped($"Encounter · {(result.Encounter == Encounter.Any ? "Unconfirmed" : result.Encounter)}");
+        Wrapped($"Encounter · {(result.Scope is { Length: > 0 } ? result.Scope : result.Encounter == Encounter.Any ? "Unconfirmed" : result.Encounter)}");
         Wrapped(result.Local != null ? $"Local · {result.LocalOrigin} · {output}" : "No local translation. Normal cache and API path.");
         ImGui.TextWrapped("Protected numbers and roles · " + string.Join(" ", RaidLanguage.Tokens(normalized)));
-        ImGui.TextWrapped($"Final API hints · {result.Hints.Length}");
+        int bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(result.Hints).Length - 2;
+        ImGui.TextWrapped($"Final API hints · {result.Hints.Length} · {bytes} additional JSON bytes");
         foreach (var hint in result.Hints) Wrapped("• " + hint);
         ImGui.TextWrapped("Matches in normalized text");
         foreach (var d in details.Take(100))
         {
             if (d.Reason is "Selected" or "Local match")
                 ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetColorU32(ImGuiCol.CheckMark));
-            Wrapped($"{d.Start + 1}   {d.Text}  ·  {d.Reason}  ·  {d.Rule.Meaning}");
+            string from = d.Rule.Local ? "Dictionary" : Draft.Booklets[d.Rule.BookId].Name;
+            Wrapped($"{d.Start + 1}   {from} · {d.Text}  ·  {d.Reason}  ·  {d.Rule.Meaning} {d.Rule.Context}");
             if (d.Reason is "Selected" or "Local match") ImGui.PopStyleColor();
         }
         if (details.Count > 100) ImGui.TextDisabled("First 100 matches shown.");

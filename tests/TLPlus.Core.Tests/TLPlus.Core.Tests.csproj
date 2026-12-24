@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../../docs/example-booklet.json" Link="example-booklet.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/TLPlus.Core/TLPlus.Core.csproj" />
   </ItemGroup>
 </Project>
