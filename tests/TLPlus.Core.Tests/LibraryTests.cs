@@ -206,7 +206,7 @@ internal static class LibraryTests
         var conflict = first with { Id = Booklet.NewId(), Meaning = "Different definition" };
         var extra = file with { Entries = [first, duplicate, conflict, file.Entries[1]] };
         var plan = extra.PlanMerge(book, "fru");
-        Check(plan.Duplicates == 1 && plan.Shared == 1 && plan.Additions.Length == 2, "merge preview counts");
+        Check(plan.Duplicates == 1 && plan.SharedAdditions.Length == 1 && plan.Matches.Length == 0 && plan.Additions.Length == 2, "merge preview counts");
         Reject(() => extra.PlanMerge(book, "unknown"), "missing merge target");
         Reject(() => plan.Apply(book.Toggle(true)), "stale merge preview");
         var merged = plan.Apply(book);
@@ -218,16 +218,83 @@ internal static class LibraryTests
             merged.ScopeOf(added) == "FRU" && added.Context == first.Context &&
             added.Forms().Japanese.SequenceEqual(first.Japanese), "merge copies entry details with new ownership");
         var loaded = LanguageStorage.Load(LanguageStorage.Save(merged), out var warning);
+        var repeat = extra.PlanMerge(loaded, "fru");
         Check(warning == null && loaded.Booklets["fru"] == target && loaded.Search("guestbook", "fru").Single() == added &&
-            extra.PlanMerge(loaded, "fru").Apply(loaded) == loaded, "merge persists and is repeatable");
-        var both = extra.PlanMerge(loaded, "fru", true).Apply(loaded);
-        Check(both.Search("guestbook", "fru").Count() == 2 &&
-            extra.PlanMerge(both, "fru", true).Additions.Length == 0, "explicit shared terms without duplicates");
-        var changed = file with { Entries = [first with { Meaning = "remote change", English = ["different"], Japanese = [] }] };
-        Check(changed.PlanMerge(source, file.Booklet.Id, true).Additions.Length == 0, "preserve edits with matching IDs");
-        var builtin = BookletFile.From(source, "fru").PlanMerge(source, file.Booklet.Id, true);
+            repeat.Matches.Length == 2 && repeat.Unresolved == 2 && repeat.NewCount == 0, "repeated entries require review");
+        Reject(() => repeat.Apply(loaded), "unresolved merge");
+        repeat.ChooseAll(false);
+        Check(repeat.Apply(loaded) == loaded && repeat.Replacements == 0, "keep all is a no-op");
+        Check(repeat.Matches[0].Imports.Length == 3, "multiple versions of one entry are alternatives");
+        repeat.Choose(0, 3);
+        Check(repeat.Apply(loaded).Search("guestbook", "fru").Single().Meaning == conflict.Meaning &&
+            repeat.Replacements == 1, "choose a specific alternative after keep all");
+
+        var changed = file with { Entries = [
+            first with { Meaning = "remote change", English = ["different"], Japanese = [] },
+            file.Entries[1] with { Id = Booklet.NewId(), English = ["ＯＰＥＮ   HOUSE"], Japanese = [],
+                Meaning = "new meaning", Context = "new context", Encounter = "DSR", Enabled = false },
+            new(Booklet.NewId(), ["new term"], [], "extra")
+        ] };
+        var mixed = changed.PlanMerge(source, file.Booklet.Id);
+        Check(mixed.Matches.Length == 2 && mixed.NewCount == 1 && mixed.Choice(0) == null &&
+            mixed.Choice(1) == null, "same ID and normalized alias both prompt");
+        mixed.Choose(0, 0);
+        Reject(() => mixed.Apply(source), "one unresolved match with new additions");
+        Reject(() => mixed.Choose(1, 2), "nonexistent alternative");
+        mixed.Choose(1, 1);
+        var result = mixed.Apply(source);
+        Check(result.Count(file.Booklet.Id) == 3 && result.Search("guestbook").Single() == source.Search("guestbook").Single() &&
+            result.Search("new term").Single().BookId == file.Booklet.Id &&
+            result.Search("open house").Single() is { Enabled: false, Meaning: "new meaning", Encounter: Encounter.DSR,
+                Context: "new context" } updated && updated.Id == file.Entries[1].Id, "mix current and imported choices");
+        mixed.ChooseAll(true);
+        var all = mixed.Apply(source);
+        Check(mixed.Replacements == 2 && mixed.Unresolved == 0 && all.Search("different").Single().Id == first.Id &&
+            !all.Search("guestbook").Any() && all.Search("open house").Single().Meaning == "new meaning",
+            "import all overrides earlier choices, preserving destination IDs");
+        mixed.Choose(1, 0);
+        Check(mixed.Replacements == 1 && mixed.Apply(source).Search("open house").Single() == source.Search("open house").Single(),
+            "override import all");
+        mixed.ChooseAll(false);
+        Check(mixed.Apply(source).Rules.Take(source.Rules.Length).SequenceEqual(source.Rules) &&
+            mixed.NewCount == 1 && mixed.Replacements == 0, "keep all still adds new entries");
+
+        // Two destination entries can legitimately share the same forms. Reserve the
+        // matching ID even if its import follows a weaker alias match in the file.
+        var sharedBook = source.WithRules(source.Rules.Append(conflict.Rule(file.Booklet)));
+        var sharedFile = file with { Entries = [
+            first with { Id = Booklet.NewId(), Meaning = "by alias" },
+            first with { Meaning = "by id" }
+        ] };
+        var paired = sharedFile.PlanMerge(sharedBook, file.Booklet.Id);
+        paired.ChooseAll(true);
+        var pairedBook = paired.Apply(sharedBook);
+        Check(paired.Matches.Length == 2 && pairedBook.Rules.Single(r => r.Id == first.Id).Meaning == "by id" &&
+            pairedBook.Rules.Single(r => r.Id == conflict.Id).Meaning == "by alias", "pair shared forms independently");
+        var identical = file.PlanMerge(source, file.Booklet.Id);
+        Check(identical.Unresolved == 2, "identical matches also offered for review");
+        identical.ChooseAll(true);
+        Check(identical.Replacements == 0 && identical.Apply(source) == source, "identical versions need no writes");
+        plan.IncludeSharedAdditions = true;
+        Check(plan.NewCount == 3 && plan.Apply(book).Search("guestbook", "fru").Count() == 2,
+            "optional overlaps within the file stay separate from destination decisions");
+
+        var builtin = BookletFile.From(source, "fru").PlanMerge(source, file.Booklet.Id);
+        builtin.ChooseAll(false);
         Check(builtin.Additions.Length > 0 && builtin.Additions.All(r => r.Origin == Origin.Custom) &&
-            builtin.Apply(source).Count(file.Booklet.Id) == 2 + builtin.Additions.Length, "built-in into custom booklet");
+            builtin.Apply(source).Count(file.Booklet.Id) == 2 + builtin.NewCount, "built-in into custom booklet");
+        var factory = LanguageDefaults.All["darklit"];
+        var replacement = file with { Entries = [
+            new(Booklet.NewId(), ["Darklit"], ["竜詩"], "alternate", "replacement context", false, "FRU", true)
+        ] };
+        var replaceOnly = replacement.PlanMerge(book, "fru");
+        replaceOnly.ChooseAll(true);
+        var saved = LanguageStorage.Load(LanguageStorage.Save(replaceOnly.Apply(book)), out warning);
+        Check(warning == null && replaceOnly.NewCount == 0 && replaceOnly.Replacements == 1 &&
+            saved.Booklets[target.Id] == target && saved.Count(target.Id) == book.Count(target.Id) &&
+            saved.Rules.Single(r => r.Id == factory.Id) is { Origin: Origin.Modified, BookletId: null,
+                Meaning: "alternate", Enabled: false, Distinctive: true } &&
+            saved.RestoreBooklet("fru").Rules.Contains(factory), "replacement-only merge survives storage and factory restore");
     }
 
     private static async Task LiveContext()

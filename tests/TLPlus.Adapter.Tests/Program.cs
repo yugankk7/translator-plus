@@ -967,6 +967,7 @@ Check(!failedEditor.Apply(addedTerm) && failedEditor.Save() == null && failedEdi
     "failed storage cannot publish the candidate");
 var sharedBook = BookletFile.From(LanguageBook.Default, "fru");
 var merge = sharedBook.PlanMerge(LanguageBook.Default, "general");
+merge.ChooseAll(false);
 Check(!failedEditor.ApplyMerge(merge) && failedEditor.Draft == LanguageBook.Default && failedEditor.Save() == null,
     "failed merge save preserves active library");
 var manyRules = LanguageBook.Default.WithRules(LanguageBook.Default.Rules.Concat(Enumerable.Range(0, 600)
@@ -987,10 +988,22 @@ await FinishEdit();
 Check(published != null && published.Rules.Contains(addedTerm) && published.Booklets.Values.All(b => !b.Enabled),
     "successful worker result publishes on the framework thread");
 var mergedPlan = sharedBook.PlanMerge(editing.Draft, "general");
+mergedPlan.ChooseAll(false);
 Check(editing.ApplyMerge(mergedPlan) && editing.Saving, "large merge rebuild runs off-thread");
 await FinishEdit();
+var repeatMerge = sharedBook.PlanMerge(editing.Draft, "general");
+repeatMerge.ChooseAll(false);
 Check(published == editing.Draft && mergedPlan.Additions.All(r => editing.Draft.Rules.Contains(r)) &&
-    !editing.ApplyMerge(sharedBook.PlanMerge(editing.Draft, "general")), "publish additions once, skip empty merge");
+    !editing.ApplyMerge(repeatMerge), "publish additions once, skip empty merge");
+var editedFile = sharedBook with { Entries = [sharedBook.Entries[0] with { Meaning = "My replacement" }] };
+var replacePlan = editedFile.PlanMerge(LanguageBook.Default, "fru");
+var reviewEditor = new LanguageEditor(null, LanguageBook.Default, null, snapshot => published = snapshot);
+published = null;
+Check(!reviewEditor.ApplyMerge(replacePlan) && published == null, "no publication before choosing");
+replacePlan.ChooseAll(true);
+Check(!failedEditor.ApplyMerge(replacePlan) && failedEditor.Draft == LanguageBook.Default, "failed replacement is atomic");
+Check(reviewEditor.ApplyMerge(replacePlan) && published!.Search("My replacement", "fru").Single().Id == sharedBook.Entries[0].Id,
+    "replacement-only merge published");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 
 sealed class Translator : ITranslator
