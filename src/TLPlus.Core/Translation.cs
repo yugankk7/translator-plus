@@ -102,6 +102,8 @@ public static class ChatText
 
 public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, string model) : ITranslator
 {
+    internal CreditMeter? Credits { get; init; }
+
     public static bool ValidKey(string? value) => !string.IsNullOrWhiteSpace(value) &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
@@ -174,6 +176,8 @@ public sealed class OpenAiTranslator(HttpClient http, Func<string?> apiKey, stri
 
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(body);
+        // Even incomplete or rejected translations can have billable usage.
+        Credits?.Record(model, doc.RootElement);
         string parser = "invalid_structure";
         try
         {

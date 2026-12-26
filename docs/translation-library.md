@@ -22,9 +22,12 @@ Open a booklet and choose **Export**. Copy JSON to the clipboard or enter a full
 At the library home choose **Import** and preview a file or the clipboard. Check the author, version, entry count, sample content, existing overlaps and possible conflicts. Counts refer to incoming entries with at least one matching form in the existing library, including the previous version. An overlap can be a legitimate reuse.
 
 - **Import new booklet** preserves the file’s IDs and switches when its ID is new.
+- **Merge into existing booklet…** lets you select a built-in or custom destination even when the source ID differs. You can also start with **Merge into this booklet…** inside the destination. Preview a file or clipboard, check the counts and confirm the merge. It keeps the destination metadata, switch and existing entries. Added entries receive fresh IDs, retain their switches and inherit the destination encounter unless individually scoped.
 - **Update existing** is available for a matching ID. It requires a second confirmation. It replaces all entries and metadata, including user edits, and keeps the current booklet switch. A built-in update must include all its current factory entries. An import cannot replace another booklet’s entries or dictionary IDs.
 - **Import separate copy** assigns a new booklet ID, shorthand and entry IDs, and starts disabled. Use it to compare versions or to resolve a collision with existing IDs.
 - **Cancel import** leaves the library alone. Parsing, candidate construction and validation happen before publication. A failed save leaves the active snapshot intact.
+
+Merging skips entry IDs already in the destination, including locally edited entries. It also skips duplicate definitions with the same normalized forms, meaning, context and encounter override. Disabled entries participate in these checks. Other entries sharing a term with the destination or an earlier addition are skipped by default. Select **Include entries with shared terms** to keep competing definitions alongside each other. Conflicting meanings may suppress a hint. Repeating the same merge adds no duplicates.
 
 Treat shared files as untrusted. Preview imported content offline before enabling it. Matching terms, guidance and context may reach the provider. No metadata, commands, executable logic or provider instructions are accepted as translation controls.
 

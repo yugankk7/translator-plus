@@ -216,6 +216,11 @@ internal sealed partial class LanguageEditor
             if (M3Widgets.Button("add", "Add entry", M3ButtonStyle.Filled))
                 Start(new(Booklet.NewId(), "", "", Kind: local ? RuleKind.Japanese : RuleKind.Term,
                     BookletId: local ? null : selected));
+            if (!local)
+            {
+                Beside(240);
+                if (M3Widgets.Button("merge-book", "Merge into this booklet…")) BeginShare(null);
+            }
         }
         else
         {

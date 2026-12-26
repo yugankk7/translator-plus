@@ -354,6 +354,45 @@ using (var engine = new TranslationEngine(phrases, phraseChat, new(ReadLanguage:
     Check(phrases.Requests.Count == previous + 1, "other targets use the model");
 }
 
+// Account for each billable response, independently of recording and output acceptance.
+{
+    var api = new FakeHttpHandler();
+    using var connection = new HttpClient(api);
+    var meter = new CreditMeter(new(1m));
+    var translator = new OpenAiTranslator(connection, () => "test-key", "gpt-4.1-mini") { Credits = meter };
+    var input = new TranslationRequest(Direction.Incoming, "軽減", "English", [], []);
+    string unmetered = api.Response;
+    api.Response = """
+        {"status":"completed","usage":{"input_tokens":1000,"input_tokens_details":{"cached_tokens":400},
+        "output_tokens":100,"output_tokens_details":{"reasoning_tokens":60}},
+        "output":[{"type":"message","content":[{"type":"output_text","text":"mitigation"}]}]}
+        """;
+    await Task.WhenAll(Enumerable.Range(0, 25).Select(_ => translator.TranslateAsync(input, default)));
+    Check(meter.Current == new CreditEstimate(0.989m), "parallel usage, cached input, reasoning included exactly once");
+    api.Response = """{"status":"incomplete","usage":{"input_tokens":100,"output_tokens":100}}""";
+    try { await translator.TranslateAsync(input, default); throw new Exception("accepted incomplete"); }
+    catch (InvalidOperationException) { }
+    Check(meter.Current == new CreditEstimate(0.9888m), "incomplete output still costs tokens");
+    api.Status = HttpStatusCode.TooManyRequests;
+    try { await translator.TranslateAsync(input, default); throw new Exception("ignored 429"); }
+    catch (HttpRequestException) { }
+    Check(meter.Current == new CreditEstimate(0.9888m), "no deduction for rate limit");
+    api.Status = HttpStatusCode.OK;
+    foreach (string usage in new[] { "null", "{}", """{"input_tokens":-2,"output_tokens":1}""",
+        """{"input_tokens":1,"output_tokens":1,"input_tokens_details":{"cached_tokens":2}}""" })
+    {
+        api.Response = "{\"usage\":" + usage + "," + unmetered[1..];
+        Check(await translator.TranslateAsync(input, default) == "こんにちは" && meter.Current == new CreditEstimate(0.9888m, true),
+            "invalid usage flags estimate without affecting translation");
+    }
+    using var stats = System.Text.Json.JsonDocument.Parse("""{"usage":{"input_tokens":100,"output_tokens":100}}""");
+    var tiny = new CreditMeter(new(0.00001m));
+    tiny.Record("unknown", stats.RootElement);
+    Check(tiny.Current == new CreditEstimate(0.00001m, true), "unknown price flagged");
+    tiny.Record("gpt-4o", stats.RootElement);
+    Check(tiny.Current == new CreditEstimate(0m, true), "estimate cannot become negative");
+}
+
 var handler = new FakeHttpHandler();
 using var http = new HttpClient(handler);
 var client = new OpenAiTranslator(http, () => "test-key", "test-model");

@@ -36,6 +36,8 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
     private readonly Func<ChatSelection?> readSelection;
     private ChatSelection? pendingSelection;
     private Settings settings;
+    internal CreditMeter? Credits { get; private set; }
+    private long nextCreditSave;
     private LanguageBook book;
     private string? languageWarning;
     private readonly Func<Encounter>? readDuty;
@@ -88,12 +90,13 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         settings = plugin.GetPluginConfig() as Settings ?? new Settings();
         this.readDuty = readDuty;
         book = LanguageStorage.Load(settings.LanguageData, out languageWarning);
-        window = new SettingsWindow(Save, SaveLibrary, () => Recorder, () => RecordingFolder);
+        Credits = settings.Credits == null ? null : new(settings.Credits);
+        window = new SettingsWindow(Save, SaveLibrary, () => Recorder, () => RecordingFolder, () => Credits?.Current);
         ConfigureRecording();
         windows.AddWindow(window);
         registered = commands.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Translate and send to the selected Party, Say (public) or CWLS channel. /tl --where checks the selection. /tl opens settings. /tl glossary, list, search, enable or disable manage booklets locally. /tl -- <text> translates reserved words."
+            HelpMessage = "Translate and send to the selected Party, Say (public) or CWLS channel. /tl --where checks the selection. /tl --credits shows the local credit estimate. /tl opens settings. /tl glossary, list, search, enable or disable manage booklets locally. /tl -- <text> translates reserved words."
         });
         if (!registered) Error("/tl is already registered. Outgoing translation is unavailable.");
         plugin.UiBuilder.OpenMainUi += OpenSettings;
@@ -129,7 +132,9 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         var data = LanguageStorage.Save(next);
         if (data == settings.LanguageData) return;
         var updated = settings.WithLanguage(data);
+        updated.Credits = Credits?.Current;
         plugin.SavePluginConfig(updated);
+        window.CreditSaveFailed = false;
         settings = updated;
         book = next;
         languageWarning = null;
@@ -171,13 +176,17 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         }
     }
 
-    internal void Save(Settings value)
+    internal void Save(Settings value, bool resetCredits = false)
     {
+        resetCredits |= !ReferenceEquals(settings.ProtectedKey, value.ProtectedKey);
+        if (!resetCredits) value.Credits = Credits?.Current;
         bool languageChanged = settings.LanguageData != value.LanguageData;
         var warning = languageWarning;
         var next = languageChanged ? LanguageStorage.Load(value.LanguageData, out warning) : book;
         plugin.SavePluginConfig(value);
-        bool recordingOnly = !languageChanged && settings.TranslationImprovementMode != value.TranslationImprovementMode &&
+        if (resetCredits) Credits = value.Credits == null ? null : new(value.Credits);
+        window.CreditSaveFailed = false;
+        bool recordingOnly = !resetCredits && !languageChanged && settings.TranslationImprovementMode != value.TranslationImprovementMode &&
             settings.Enabled == value.Enabled && settings.Translation == value.Translation &&
             settings.Accent == value.Accent && ReferenceEquals(settings.ProtectedKey, value.ProtectedKey);
         if (!recordingOnly) Reset();
@@ -185,6 +194,20 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         book = next;
         languageWarning = warning;
         ConfigureRecording();
+    }
+
+    // Keep disk writes off the response path and avoid saving the full library for every message.
+    private void SaveCredits()
+    {
+        if (Credits?.Current is not { } current || current == settings.Credits) return;
+        try
+        {
+            var updated = settings.WithCredits(current);
+            plugin.SavePluginConfig(updated);
+            settings = updated;
+            window.CreditSaveFailed = false;
+        }
+        catch (Exception) { window.CreditSaveFailed = true; }
     }
 
     private void ConfigureRecording()
@@ -227,6 +250,11 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
     {
         if (disposed || !framework.IsInFrameworkUpdateThread) return;
         window.FinishLibrarySave();
+        if (Credits != null && Environment.TickCount64 >= nextCreditSave)
+        {
+            nextCreditSave = Environment.TickCount64 + 60_000;
+            SaveCredits();
+        }
         if (session?.Current() == false) Reset();
         if (Recorder is { Stopped: false })
         {
@@ -256,7 +284,8 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         if (channel == ChatChannel.Party && session.PartyError is { } error) return error;
         if (engine == null)
         {
-            var translator = translatorOverride ?? new OpenAiTranslator(http, settings.ReadKey, settings.Translation.Model);
+            var translator = translatorOverride ?? new OpenAiTranslator(http, settings.ReadKey, settings.Translation.Model)
+                { Credits = Credits };
             engine = new TranslationEngine(translator, this, settings.Translation, TimeProvider.System) { Book = book };
             if (Recorder is { Stopped: false }) engine.SetRecorder(Recorder);
         }
@@ -314,6 +343,12 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
             }
             catch (InvalidDataException e) { Error(e.Message); return; }
             catch (Exception) { Error("Could not complete the local library command. Nothing was sent."); return; }
+        }
+        if (!escaped && arguments.TrimEnd().Equals("--credits", StringComparison.OrdinalIgnoreCase))
+        {
+            chat.Print("[TL+] " + (Credits?.Current.Summary ??
+                "Set your OpenAI balance in /tl → General → OpenAI credits to see an estimate."));
+            return;
         }
         bool preview = !escaped && arguments.TrimEnd().Equals("--where", StringComparison.OrdinalIgnoreCase);
         if (!escaped && !preview && arguments.StartsWith("--", StringComparison.Ordinal))
@@ -443,6 +478,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         plugin.UiBuilder.OpenConfigUi -= OpenSettings;
         if (registered) commands.RemoveHandler(Command);
         engine?.Dispose();
+        SaveCredits();
         Recorder?.Dispose();
         windows.RemoveAllWindows();
         if (M3.IsInitialized) M3.Dispose();

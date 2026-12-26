@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Dalamud.Bindings.ImGui;
@@ -18,8 +19,16 @@ public sealed class Settings : IPluginConfiguration
     public int Accent;
     public TranslationSettings Translation = new();
     public byte[]? ProtectedKey;
+    public CreditEstimate? Credits;
     // Serialized separately so a bad language definition cannot prevent loading other preferences.
     public string? LanguageData;
+
+    internal Settings WithCredits(CreditEstimate? credits)
+    {
+        var copy = (Settings)MemberwiseClone();
+        copy.Credits = credits;
+        return copy;
+    }
 
     internal Settings WithLanguage(string? data)
     {
@@ -87,7 +96,11 @@ internal sealed class OpenAiModelPicker
 
 internal sealed class SettingsWindow : M3ShellWindow
 {
-    private readonly Action<Settings> save;
+    private readonly Action<Settings, bool> save;
+    private readonly Func<CreditEstimate?> credits;
+    private string balance = "";
+    private bool clearBalance;
+    internal bool CreditSaveFailed { get; set; }
     private readonly Func<RecordingWriter?> recorder;
     private readonly Func<string> recordingFolder;
     private readonly Action<LanguageBook> saveLibrary;
@@ -97,11 +110,13 @@ internal sealed class SettingsWindow : M3ShellWindow
     private int accent;
     private static readonly uint[] Colors = [0x4285D4, 0x935ACD, 0x009688, 0xDB6257];
 
-    public SettingsWindow(Action<Settings> save, Action<LanguageBook> saveLibrary, Func<RecordingWriter?> recorder, Func<string> recordingFolder)
+    public SettingsWindow(Action<Settings, bool> save, Action<LanguageBook> saveLibrary, Func<RecordingWriter?> recorder,
+        Func<string> recordingFolder, Func<CreditEstimate?> credits)
         : base("TL+ settings", "tlplus", "TL+", "TL+", new(820, 600),
             new WindowSizeConstraints { MinimumSize = new(520, 380), MaximumSize = new(4096, 4096) })
     {
         this.save = save;
+        this.credits = credits;
         this.saveLibrary = saveLibrary;
         this.recorder = recorder;
         this.recordingFolder = recordingFolder;
@@ -140,8 +155,8 @@ internal sealed class SettingsWindow : M3ShellWindow
         read = options.ReadLanguage;
         write = options.WriteLanguage;
         source = options.IncomingSource == "English" ? 1 : 0;
-        forget = false;
-        key = error = "";
+        forget = clearBalance = false;
+        balance = key = error = "";
         IsOpen = true;
     }
 
@@ -168,8 +183,42 @@ internal sealed class SettingsWindow : M3ShellWindow
             if (protectedKey != null)
                 M3Widgets.RowSwitch("Remove saved key and disable TL+", ref forget);
         }
+        CreditPanel();
         Actions();
     }
+
+    private void CreditPanel()
+    {
+        using var card = M3Card.Begin("credits", "OpenAI credits", FontAwesomeIcon.Wallet);
+        var current = credits();
+        if (current != null)
+        {
+            ImGui.TextWrapped(current.Summary);
+            if (current.Incomplete)
+                ImGui.TextWrapped("Some usage could not be priced. Check billing and update your balance.");
+            if (CreditSaveFailed) ImGui.TextWrapped("Could not save the estimate. TL+ will retry.");
+        }
+        if (M3Widgets.Button("billing", "View live balance in browser"))
+        {
+            try { Dalamud.Utility.Util.OpenLink("https://platform.openai.com/settings/organization/billing/overview"); }
+            catch (Exception) { error = "Open platform.openai.com and go to Settings → Billing."; }
+        }
+        ImGui.TextWrapped("Only OpenAI shows the live balance. Enter it below to estimate remaining credit from TL+ usage. Update after top-ups or spending elsewhere.");
+        if (forget) { ImGui.TextWrapped("Removing the key also clears the estimate."); return; }
+        if (!CreditMeter.HasPrices(model.ModelId))
+            ImGui.TextWrapped("No price available for this model. Its usage will be excluded.");
+        if (current != null && key.Length == 0)
+            M3Widgets.RowSwitch("Clear estimate on save", ref clearBalance);
+        else clearBalance = false;
+        if (!clearBalance)
+            M3Widgets.RowText("Current balance (USD)", ref balance, maxLength: 16,
+                supporting: key.Length > 0 || current == null ? "Optional. Enter an amount like 5.00 and save. A new key resets the estimate." :
+                "Leave blank to keep tracking, or enter a new balance and save.");
+    }
+
+    internal static bool TryBalance(string value, out decimal amount) =>
+        decimal.TryParse(value.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out amount)
+        && amount >= 0;
 
     private void Incoming()
     {
@@ -342,6 +391,16 @@ internal sealed class SettingsWindow : M3ShellWindow
                 error = "Enter an OpenAI key to enable TL+.";
                 return;
             }
+            CreditEstimate? reset = null;
+            if (!forget && !clearBalance && !string.IsNullOrWhiteSpace(balance))
+            {
+                if (!TryBalance(balance, out var amount))
+                {
+                    error = "Enter a non-negative USD balance like 5.00 in General.";
+                    return;
+                }
+                reset = new(amount);
+            }
             save(new Settings
             {
                 LanguageData = language?.Save(),
@@ -349,10 +408,11 @@ internal sealed class SettingsWindow : M3ShellWindow
                 TranslationImprovementMode = improvement,
                 Enabled = enabled && !forget,
                 ProtectedKey = secret,
+                Credits = reset,
                 Translation = new(read.Trim(), write.Trim(), model.ModelId,
                     source == 0 ? "Japanese" : "English", party, say, incomingCwls,
                     additionalContext, (IncomingScope)scope, includeTells)
-            });
+            }, reset != null || clearBalance || forget);
             IsOpen = false;
         }
         catch (InvalidDataException)

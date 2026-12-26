@@ -16,13 +16,23 @@ For a development install, extract the entire ZIP into its own folder, unblock t
 
 ## Usage
 
-TL+ v1.4.1 has six Material settings pages. **General** manages OpenAI access, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, **Appearance** previews accent colors and **Library** manages terminology. Library and dictionary edits save immediately when applied. **Save** and **Cancel** control the other preferences.
+TL+ has six Material settings pages. **General** manages OpenAI access and credit estimates, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, **Appearance** previews accent colors and **Library** manages terminology. Library and dictionary edits save immediately when applied. **Save** and **Cancel** control the other preferences.
 
 1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, turn on **Enable TL+**, and save. Never put a key in chat.
 2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. The local translation uses the original channel’s color and tab filters. Look for `[TL+]` next to the speaker’s name. Changing the Party color in FFXIV also changes how new Party translations appear. Say and each cross-world linkshell (CWLS) slot are opt-in. To read across channels, change **Read from** as described below. TL+ ignores its own messages and suppressed events.
 3. **Outgoing** follows the channel beside FFXIV’s chat input. Select Party, Say or CWLS 1–8 in the game, check it with `/tl --where`, then enter `/tl hello`. TL+ translates and sends automatically. Japanese is the default target. **Say is public to nearby players.** Upgrading removes the destination dropdown and ignores your old saved destination. Your key, model, languages and incoming subscriptions are unchanged.
 4. Choose a model from the **OpenAI model** dropdown and save. GPT-4.1 mini is the default. The list is built in, so availability depends on your OpenAI account. If you previously entered a model ID that isn't listed, **Keep saved model (unlisted)** preserves it until you save a different selection.
 5. Settings also let you change the incoming source, reading and writing languages, replace the key or remove it and disable TL+. A conflicting `/tl` registration stays with its owner. Use Dalamud's settings button in that case.
+
+### OpenAI credits
+
+Open **/tl → General → OpenAI credits** and choose **View live balance in browser** to check [OpenAI billing](https://platform.openai.com/settings/organization/billing/overview). Select the organization for your API key. OpenAI does not provide the prepaid balance through the translation key.
+
+For an in-game estimate, enter the current USD balance, for example `5.00`, and save. Check it in General or type `/tl --credits` for a local message. Enter a fresh amount after a top-up or other account activity. Leave the field blank to keep tracking. Replacing or removing the key clears the old estimate.
+
+TL+ subtracts reported input, cached input and output token costs at built-in standard text rates for each API response, including retries that return usage. Cached translations and dictionary matches cost nothing. The estimate stops at zero and never blocks translation. Missing usage or unknown model rates flag an incomplete estimate. Prices can change, and discounts, unanswered requests, expired credits and use outside TL+ can make the estimate inaccurate. [OpenAI billing](https://platform.openai.com/settings/organization/billing/overview) is authoritative.
+
+Only the remaining amount and incomplete flag are saved locally, periodically and on unload. Tracking works with recording off and makes no extra API requests.
 
 ### Translation Improvement Mode
 
@@ -89,6 +99,8 @@ Open **Library → Translation Library** or type `/tl glossary`. The nine built-
 | `/tl -- list the positions please` | Translate and send ordinary text beginning with a reserved word. |
 
 Management commands are local, case-insensitive and available without a key. Use display names or shorthands. Unknown, ambiguous or missing names cancel the entire change. Use the explicit escape only when you intend to send a translation.
+
+To add a shared file to a booklet, open the destination and choose **Merge into this booklet…**. Preview the JSON file or clipboard, review the additions and confirm. You can also choose **Merge into existing booklet…** from the **Import** preview. Existing definitions and booklet settings stay intact.
 
 **Context preview** shows which matched terms would reach the model, why others were excluded and whether the Local Dictionary would supply a result. Incoming chat, Party Finder and outgoing `/tl` use the same selection logic. Disabled booklets supply no hints. Keep personal information out of terms, meanings and context.
 
