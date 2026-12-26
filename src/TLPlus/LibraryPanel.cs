@@ -189,8 +189,8 @@ internal sealed partial class LanguageEditor
     private Booklet[]? destinations;
     private string[] destinationLabels = [];
     private int destination;
-    private bool includeShared;
-    private Task<BookletFile.MergePlan>? mergePreview;
+    private int matchIndex, importIndex;
+    private Task<MergePlan>? mergePreview;
     private string? exportId;
     private string path = "";
     private BookletFile? incoming;
@@ -234,7 +234,7 @@ internal sealed partial class LanguageEditor
 
     private void BeginMerge()
     {
-        confirm = includeShared = false;
+        confirm = false;
         destinations = Draft.Booklets.Values.OrderBy(b => b.Name).ToArray();
         destinationLabels = ["Choose a booklet", .. destinations.Select(b =>
             $"{b.Name} ({b.Shorthand}) · {b.Id[..Math.Min(b.Id.Length, 8)]}".Replace('#', '＃'))];
@@ -246,11 +246,11 @@ internal sealed partial class LanguageEditor
     {
         var file = incoming!;
         var snapshot = Draft;
-        var shared = includeShared;
+        matchIndex = importIndex = 0;
         message = "";
         if (destination == 0) { mergePreview = null; return; }
         var id = destinations![destination - 1].Id;
-        mergePreview = Task.Run(() => file.PlanMerge(snapshot, id, shared));
+        mergePreview = Task.Run(() => file.PlanMerge(snapshot, id));
     }
 
     private void Merge()
@@ -263,10 +263,7 @@ internal sealed partial class LanguageEditor
             return;
         }
         if (M3Widgets.RowCombo("Merge into", ref destination, destinationLabels))
-        {
-            includeShared = false;
             ReviewMerge();
-        }
         if (mergePreview == null) return;
         if (!mergePreview.IsCompleted) { ImGui.TextDisabled("Checking destination…"); return; }
         if (!mergePreview.IsCompletedSuccessfully)
@@ -279,30 +276,132 @@ internal sealed partial class LanguageEditor
         if (plan.Snapshot != Draft) { ReviewMerge(); return; }
         var target = plan.Target;
         Wrapped($"{target.Name} · {(target.Enabled ? "enabled" : "disabled")} · {Draft.Count(target.Id)} existing entries");
-        Wrapped($"{plan.Additions.Length} to add · {plan.Duplicates} duplicate definitions or matching IDs skipped");
-        if (plan.Shared > 0 && M3Widgets.RowSwitch($"Include entries with shared terms ({plan.Shared})", ref includeShared,
-            "Different definitions for the same term may conflict. Leave off to skip them."))
+        if (plan.Duplicates > 0) Wrapped($"Repeated definitions in file skipped · {plan.Duplicates}");
+        if (plan.SharedAdditions.Length > 0)
         {
-            ReviewMerge();
+            bool include = plan.IncludeSharedAdditions;
+            if (M3Widgets.RowSwitch($"Include additional new entries sharing terms ({plan.SharedAdditions.Length})",
+                ref include, "These terms overlap other new entries in the file only."))
+                plan.IncludeSharedAdditions = include;
+        }
+        if (plan.Matches.Length > 0)
+        {
+            ReviewMatches(plan);
+            if (plan.Unresolved == 0 && plan.NewCount > 0)
+            {
+                ImGui.Separator();
+                Wrapped($"New entries · showing {Math.Min(3, plan.NewCount)} of {plan.NewCount}");
+                foreach (var row in plan.Additions.Concat(plan.SharedAdditions).Take(Math.Min(3, plan.NewCount)))
+                    Wrapped($"• {row.Keys} → {row.Meaning}");
+            }
+        }
+        ImGui.Separator();
+        Wrapped($"{plan.NewCount} to add · {plan.Replacements} to replace · {plan.Unresolved} undecided");
+        if (plan.Unresolved != 0)
+        {
+            ImGui.TextWrapped("Choose a version for every match before confirming.");
             return;
         }
-        if (plan.Additions.Length == 0) { ImGui.TextDisabled("No new entries to merge."); return; }
-        ImGui.TextWrapped("Existing entries, booklet settings and metadata stay unchanged. New entries keep their switches and inherit the destination encounter unless individually scoped.");
-        foreach (var row in plan.Additions.Take(3)) Wrapped($"• {row.Keys} → {row.Meaning}");
+        if (plan.NewCount + plan.Replacements == 0)
+        {
+            ImGui.TextDisabled("No changes to save.");
+            if (M3Widgets.Button("finish-merge", "Done")) FinishMerge(plan);
+            return;
+        }
+        ImGui.TextWrapped("Booklet settings stay unchanged. Imported entries keep their own switches.");
         if (M3Widgets.Button("merge-now", "Confirm merge", M3ButtonStyle.Filled)) ApplyMerge(plan);
     }
 
-    internal bool ApplyMerge(BookletFile.MergePlan plan) =>
-        plan.Additions.Length > 0 && Rebuild(plan.Apply, () =>
+    private void ShowVersion(string title, LanguageRule row)
+    {
+        var (en, jp) = row.Forms();
+        string scope = Draft.ScopeOf(row);
+        if (scope == "") scope = "General";
+        Wrapped($"{title} · {(row.Enabled ? "On" : "Off")} · {scope}" + (row.Distinctive ? " · Distinctive" : ""));
+        if (en.Length != 0) Wrapped("EN  " + string.Join(" / ", en));
+        if (jp.Length != 0) Wrapped("JP  " + string.Join(" / ", jp));
+        Wrapped(row.Meaning);
+        if (row.Context != "") Wrapped("Context · " + row.Context);
+    }
+
+    private void ReviewMatches(MergePlan plan)
+    {
+        void GoTo(int next)
         {
-            selected = plan.Target.Id;
-            sharing = false;
-            destinations = null;
-            mergePreview = null;
-            incoming = null;
-            ResetFilters();
-            message = $"Merged into {plan.Target.Name} · {plan.Additions.Length} added.";
-        }, plan.Additions.Length > 250);
+            matchIndex = next;
+            importIndex = Math.Max(0, (plan.Choice(next) ?? 0) - 1);
+        }
+
+        ImGui.Separator();
+        Wrapped($"{plan.Matches.Length - plan.Unresolved} of {plan.Matches.Length} matches decided");
+        if (M3Widgets.Button("keep-all", "Keep current for all")) { plan.ChooseAll(false); GoTo(matchIndex); }
+        Beside(370);
+        if (M3Widgets.Button("import-all", "Use import for all")) { plan.ChooseAll(true); GoTo(matchIndex); }
+        ImGui.TextWrapped("You can change individual choices before confirming.");
+        if (plan.Matches.Length > 1)
+        {
+            if (M3Widgets.Button("prev-match", "Previous", M3ButtonStyle.Text))
+                GoTo((matchIndex + plan.Matches.Length - 1) % plan.Matches.Length);
+            ImGui.SameLine();
+            if (M3Widgets.Button("next-match", "Next", M3ButtonStyle.Text))
+                GoTo((matchIndex + 1) % plan.Matches.Length);
+        }
+
+        var match = plan.Matches[matchIndex];
+        var choice = plan.Choice(matchIndex);
+        string status = choice switch
+        {
+            null => "Undecided",
+            0 => "Keep current",
+            _ => match.Imports.Length > 1 ? $"Use import {choice}" : "Use import"
+        };
+        Wrapped($"Match {matchIndex + 1} of {plan.Matches.Length} · {status}");
+        if (match.Imports.Length > 1)
+        {
+            ImGui.TextWrapped("Several imports match this entry. Use import for all selects the first version.");
+            if (M3Widgets.Button("next-version", "Next imported version", M3ButtonStyle.Text))
+                importIndex = (importIndex + 1) % match.Imports.Length;
+        }
+        var incomingVersion = match.Imports[importIndex];
+        string importLabel = match.Imports.Length == 1 ? "Import" : $"Import {importIndex + 1} of {match.Imports.Length}";
+        bool columns = Width > 490 * Scale && ImGui.BeginTable("compare", 2,
+            ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.BordersInnerV);
+        if (columns) ImGui.TableNextColumn();
+        ShowVersion("Current", match.Current);
+        if (columns) ImGui.TableNextColumn();
+        else ImGui.Separator();
+        ShowVersion(importLabel, incomingVersion);
+        if (columns) ImGui.EndTable();
+        if (match.Current == incomingVersion) ImGui.TextDisabled("These versions are identical.");
+
+        int? pick = null;
+        if (M3Widgets.Button("keep-one", "Keep current", choice == 0 ? M3ButtonStyle.Filled : M3ButtonStyle.Outlined))
+            pick = 0;
+        Beside(290);
+        if (M3Widgets.Button("import-one", "Use import", choice == importIndex + 1 ? M3ButtonStyle.Filled : M3ButtonStyle.Outlined))
+            pick = importIndex + 1;
+        if (pick == null) return;
+        plan.Choose(matchIndex, pick.Value);
+        if (plan.Unresolved == 0) return;
+        int next = matchIndex;
+        do { next = (next + 1) % plan.Matches.Length; } while (plan.Choice(next) != null);
+        GoTo(next);
+    }
+
+    private void FinishMerge(MergePlan plan)
+    {
+        selected = plan.Target.Id;
+        sharing = false;
+        destinations = null;
+        mergePreview = null;
+        incoming = null;
+        ResetFilters();
+        message = $"{plan.Target.Name} · {plan.NewCount} added · {plan.Replacements} replaced.";
+    }
+
+    internal bool ApplyMerge(MergePlan plan) =>
+        plan.Unresolved == 0 && plan.NewCount + plan.Replacements > 0 &&
+        Rebuild(plan.Apply, () => FinishMerge(plan), plan.NewCount + plan.Replacements > 250);
 
     private void Share()
     {
@@ -336,9 +435,12 @@ internal sealed partial class LanguageEditor
             Wrapped($"{b.Name} · {b.Category} · {b.Author} · v{b.Version} · {(b.Enabled ? "enabled" : "disabled")}");
             Wrapped(b.Description);
             Wrapped($"{incoming.Entries.Length} entries · {review.Overlapping} overlaps across the library · {review.Conflicts} potential conflicts");
-            foreach (var entry in incoming.Entries.Take(3))
-                Wrapped($"• {string.Join(" / ", entry.English.Concat(entry.Japanese))} → {entry.Meaning} {entry.Context}");
-            if (incoming.Entries.Length > 3) ImGui.TextDisabled("First 3 entries shown.");
+            if (mergePreview is not { IsCompletedSuccessfully: true, Result.Matches.Length: > 0 })
+            {
+                foreach (var entry in incoming.Entries.Take(3))
+                    Wrapped($"• {string.Join(" / ", entry.English.Concat(entry.Japanese))} → {entry.Meaning} {entry.Context}");
+                if (incoming.Entries.Length > 3) ImGui.TextDisabled("First 3 entries shown.");
+            }
             ImGui.TextWrapped("Import only definitions you trust. Enabled matches can be sent to OpenAI.");
             if (destinations != null) { Merge(); return; }
             if (M3Widgets.Button("merge", "Merge into existing booklet…")) { BeginMerge(); return; }

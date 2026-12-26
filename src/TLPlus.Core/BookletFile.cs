@@ -123,59 +123,11 @@ internal sealed record BookletFile(int SchemaVersion, Booklet Booklet, BookletFi
     internal (int Overlapping, int Conflicts) Review(LanguageBook library) =>
         library.Review(Entries.Select(e => e.Rule(Booklet)));
 
-    // A merge is additive. Index just the destination, including disabled entries.
-    // Track accepted rows too so repeated definitions in one file stay idempotent.
-    internal MergePlan PlanMerge(LanguageBook library, string destination, bool includeShared = false)
+    internal MergePlan PlanMerge(LanguageBook library, string destination)
     {
         if (!library.Booklets.TryGetValue(destination, out var target))
             throw new InvalidDataException("Choose an existing destination booklet.");
-        HashSet<string> ids = new(StringComparer.OrdinalIgnoreCase);
-        HashSet<string> definitions = [];
-        HashSet<string> forms = new(StringComparer.OrdinalIgnoreCase);
-        List<LanguageRule> additions = [];
-        int duplicates = 0, shared = 0;
-
-        static string Definition(LanguageRule row, string[] keys) =>
-            string.Join('|', keys.Order(StringComparer.OrdinalIgnoreCase)).ToUpperInvariant() + "\n" +
-            GlossaryText.Fold(row.Meaning) + "\n" + GlossaryText.Fold(row.Context) + "\n" + row.Encounter;
-
-        foreach (var row in library.Rules.Where(r => !r.Local && r.BookId == target.Id))
-        {
-            var keys = row.Aliases();
-            ids.Add(row.Id);
-            definitions.Add(Definition(row, keys));
-            forms.UnionWith(keys);
-        }
-        foreach (var entry in Entries)
-        {
-            var row = entry.Rule(Booklet);
-            var keys = row.Aliases();
-            var definition = Definition(row, keys);
-            if (ids.Contains(row.Id) || definitions.Contains(definition))
-            {
-                duplicates++;
-                continue;
-            }
-            if (forms.Overlaps(keys))
-            {
-                shared++;
-                if (!includeShared) continue;
-            }
-            definitions.Add(definition);
-            forms.UnionWith(keys);
-            additions.Add(row with { Id = Booklet.NewId(), BookletId = target.Id });
-        }
-        return new(library, target, additions.ToArray(), duplicates, shared);
-    }
-
-    internal sealed record MergePlan(LanguageBook Snapshot, Booklet Target, LanguageRule[] Additions,
-        int Duplicates, int Shared)
-    {
-        internal LanguageBook Apply(LanguageBook library)
-        {
-            if (library != Snapshot) throw new InvalidDataException("The library changed. Review the merge again.");
-            return Additions.Length == 0 ? library : new(library.Rules.Concat(Additions), library.Booklets.Values);
-        }
+        return new(library, target, Entries.Select(entry => entry.Rule(Booklet)));
     }
 
     // All operations construct a validated candidate. The caller persists and

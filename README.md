@@ -16,7 +16,7 @@ For a development install, extract the entire ZIP into its own folder, unblock t
 
 ## Usage
 
-TL+ v1.5.0 has six Material settings pages. **General** manages OpenAI access and credit estimates, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, **Appearance** previews accent colors and **Library** manages terminology. Library and dictionary edits save immediately when applied. **Save** and **Cancel** control the other preferences.
+TL+ v1.5.1 has six Material settings pages. **General** manages OpenAI access and credit estimates, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, **Appearance** previews accent colors and **Library** manages terminology. Library and dictionary edits save immediately when applied. **Save** and **Cancel** control the other preferences.
 
 1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, turn on **Enable TL+**, and save. Never put a key in chat.
 2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. The local translation uses the original channel’s color and tab filters. Look for `[TL+]` next to the speaker’s name. Changing the Party color in FFXIV also changes how new Party translations appear. Say and each cross-world linkshell (CWLS) slot are opt-in. To read across channels, change **Read from** as described below. TL+ ignores its own messages and suppressed events.
@@ -100,7 +100,7 @@ Open **Library → Translation Library** or type `/tl glossary`. The nine built-
 
 Management commands are local, case-insensitive and available without a key. Use display names or shorthands. Unknown, ambiguous or missing names cancel the entire change. Use the explicit escape only when you intend to send a translation.
 
-To add a shared file to a booklet, open the destination and choose **Merge into this booklet…**. Preview the JSON file or clipboard, review the additions and confirm. You can also choose **Merge into existing booklet…** from the **Import** preview. Existing definitions and booklet settings stay intact.
+To add a shared file to a booklet, open the destination and choose **Merge into this booklet…**. Preview the JSON file or clipboard, review the additions and confirm. You can also choose **Merge into existing booklet…** from the **Import** preview. For each match, choose **Keep current** or **Use import**. **Keep current for all** and **Use import for all** set every choice at once. You can revise individual choices before confirming. New entries are added either way, and booklet settings stay intact.
 
 **Context preview** shows which matched terms would reach the model, why others were excluded and whether the Local Dictionary would supply a result. Incoming chat, Party Finder and outgoing `/tl` use the same selection logic. Disabled booklets supply no hints. Keep personal information out of terms, meanings and context.
 
