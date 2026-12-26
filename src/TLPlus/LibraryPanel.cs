@@ -186,6 +186,11 @@ internal sealed partial class LanguageEditor
     }
 
     private bool sharing;
+    private Booklet[]? destinations;
+    private string[] destinationLabels = [];
+    private int destination;
+    private bool includeShared;
+    private Task<BookletFile.MergePlan>? mergePreview;
     private string? exportId;
     private string path = "";
     private BookletFile? incoming;
@@ -195,6 +200,8 @@ internal sealed partial class LanguageEditor
     private void BeginShare(string? id)
     {
         exportId = id;
+        destinations = null;
+        mergePreview = null;
         incoming = null;
         sharing = true;
         confirm = false;
@@ -225,6 +232,78 @@ internal sealed partial class LanguageEditor
         }, file.Entries.Length > 250);
     }
 
+    private void BeginMerge()
+    {
+        confirm = includeShared = false;
+        destinations = Draft.Booklets.Values.OrderBy(b => b.Name).ToArray();
+        destinationLabels = ["Choose a booklet", .. destinations.Select(b =>
+            $"{b.Name} ({b.Shorthand}) · {b.Id[..Math.Min(b.Id.Length, 8)]}".Replace('#', '＃'))];
+        destination = Array.FindIndex(destinations, b => b.Id == selected) + 1;
+        ReviewMerge();
+    }
+
+    private void ReviewMerge()
+    {
+        var file = incoming!;
+        var snapshot = Draft;
+        var shared = includeShared;
+        message = "";
+        if (destination == 0) { mergePreview = null; return; }
+        var id = destinations![destination - 1].Id;
+        mergePreview = Task.Run(() => file.PlanMerge(snapshot, id, shared));
+    }
+
+    private void Merge()
+    {
+        if (M3Widgets.Button("other-import", "Other import options", M3ButtonStyle.Text))
+        {
+            destinations = null;
+            mergePreview = null;
+            message = "";
+            return;
+        }
+        if (M3Widgets.RowCombo("Merge into", ref destination, destinationLabels))
+        {
+            includeShared = false;
+            ReviewMerge();
+        }
+        if (mergePreview == null) return;
+        if (!mergePreview.IsCompleted) { ImGui.TextDisabled("Checking destination…"); return; }
+        if (!mergePreview.IsCompletedSuccessfully)
+        {
+            _ = mergePreview.Exception;
+            ImGui.TextWrapped("Cannot prepare this merge. Check the file and destination.");
+            return;
+        }
+        var plan = mergePreview.Result;
+        if (plan.Snapshot != Draft) { ReviewMerge(); return; }
+        var target = plan.Target;
+        Wrapped($"{target.Name} · {(target.Enabled ? "enabled" : "disabled")} · {Draft.Count(target.Id)} existing entries");
+        Wrapped($"{plan.Additions.Length} to add · {plan.Duplicates} duplicate definitions or matching IDs skipped");
+        if (plan.Shared > 0 && M3Widgets.RowSwitch($"Include entries with shared terms ({plan.Shared})", ref includeShared,
+            "Different definitions for the same term may conflict. Leave off to skip them."))
+        {
+            ReviewMerge();
+            return;
+        }
+        if (plan.Additions.Length == 0) { ImGui.TextDisabled("No new entries to merge."); return; }
+        ImGui.TextWrapped("Existing entries, booklet settings and metadata stay unchanged. New entries keep their switches and inherit the destination encounter unless individually scoped.");
+        foreach (var row in plan.Additions.Take(3)) Wrapped($"• {row.Keys} → {row.Meaning}");
+        if (M3Widgets.Button("merge-now", "Confirm merge", M3ButtonStyle.Filled)) ApplyMerge(plan);
+    }
+
+    internal bool ApplyMerge(BookletFile.MergePlan plan) =>
+        plan.Additions.Length > 0 && Rebuild(plan.Apply, () =>
+        {
+            selected = plan.Target.Id;
+            sharing = false;
+            destinations = null;
+            mergePreview = null;
+            incoming = null;
+            ResetFilters();
+            message = $"Merged into {plan.Target.Name} · {plan.Additions.Length} added.";
+        }, plan.Additions.Length > 250);
+
     private void Share()
     {
         if (pending != null)
@@ -236,6 +315,7 @@ internal sealed partial class LanguageEditor
                 incoming = result.File;
                 review = (result.Overlapping, result.Conflicts);
                 message = result.Status;
+                if (incoming != null && selected != null) BeginMerge();
             }
             catch (InvalidDataException e) { message = e.Message; }
             catch (Exception) { message = "Unable to read or write the file. Check the path and use a new filename for export."; }
@@ -244,6 +324,9 @@ internal sealed partial class LanguageEditor
         if (M3Widgets.Button("end", incoming == null ? "Back" : "Cancel import", M3ButtonStyle.Text))
         {
             sharing = confirm = false;
+            destinations = null;
+            mergePreview = null;
+            incoming = null;
             message = "";
             return;
         }
@@ -252,11 +335,13 @@ internal sealed partial class LanguageEditor
             var b = incoming.Booklet;
             Wrapped($"{b.Name} · {b.Category} · {b.Author} · v{b.Version} · {(b.Enabled ? "enabled" : "disabled")}");
             Wrapped(b.Description);
-            Wrapped($"{incoming.Entries.Length} entries · {review.Overlapping} overlap existing terms · {review.Conflicts} potential conflicts");
+            Wrapped($"{incoming.Entries.Length} entries · {review.Overlapping} overlaps across the library · {review.Conflicts} potential conflicts");
             foreach (var entry in incoming.Entries.Take(3))
                 Wrapped($"• {string.Join(" / ", entry.English.Concat(entry.Japanese))} → {entry.Meaning} {entry.Context}");
             if (incoming.Entries.Length > 3) ImGui.TextDisabled("First 3 entries shown.");
             ImGui.TextWrapped("Import only definitions you trust. Enabled matches can be sent to OpenAI.");
+            if (destinations != null) { Merge(); return; }
+            if (M3Widgets.Button("merge", "Merge into existing booklet…")) { BeginMerge(); return; }
             if (Draft.Booklets.TryGetValue(b.Id, out var existing))
             {
                 Wrapped($"Same ID as {existing.Name} ({Draft.BookletOrigin(existing)}). Updating replaces its metadata and all {Draft.Count(b.Id)} entries, including local edits. Its current on/off state is kept.");
@@ -271,6 +356,7 @@ internal sealed partial class LanguageEditor
             if (M3Widgets.Button("copy", "Import separate copy (disabled)")) Import(ImportMode.Copy);
             return;
         }
+        if (exportId == null && selected != null) Wrapped($"Merge into {Draft.Booklets[selected].Name}");
         ImGui.TextWrapped(exportId == null ? "Preview a shared JSON booklet before importing." :
             "Export only this booklet’s metadata and entries. Files must use a new name.");
         M3Widgets.TextField("path", "Full local JSON file path", ref path, Width, 1024);

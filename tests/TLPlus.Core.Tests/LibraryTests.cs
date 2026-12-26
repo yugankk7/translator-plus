@@ -28,6 +28,7 @@ internal static class LibraryTests
         Legacy();
         Resolution();
         Sharing();
+        Merging();
         Budget();
         await LiveContext();
         Console.WriteLine("Booklet lifecycle, migration, matching, sharing and prompt limits passed.");
@@ -192,6 +193,41 @@ internal static class LibraryTests
         Reject(() => BookletFile.Parse(excessive), "excessive count");
         Check(LanguageStorage.Save(custom) == original && !json.Contains("ProtectedKey") && !json.Contains("comfort"),
             "failure leaves settings and dictionary intact");
+    }
+
+    private static void Merging()
+    {
+        var file = BookletFile.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "example-booklet.json")));
+        var source = file.Apply(LanguageBook.Default, ImportMode.New);
+        var target = source.Booklets["fru"] with { Name = "My FRU", Enabled = false };
+        var book = source.Put(target);
+        var first = file.Entries[0] with { Enabled = false, Distinctive = true };
+        var duplicate = first with { Id = Booklet.NewId(), English = ["Message   Book", "ＧＵＥＳＴＢＯＯＫ"] };
+        var conflict = first with { Id = Booklet.NewId(), Meaning = "Different definition" };
+        var extra = file with { Entries = [first, duplicate, conflict, file.Entries[1]] };
+        var plan = extra.PlanMerge(book, "fru");
+        Check(plan.Duplicates == 1 && plan.Shared == 1 && plan.Additions.Length == 2, "merge preview counts");
+        Reject(() => extra.PlanMerge(book, "unknown"), "missing merge target");
+        Reject(() => plan.Apply(book.Toggle(true)), "stale merge preview");
+        var merged = plan.Apply(book);
+        Check(merged.Booklets.Count == book.Booklets.Count && merged.Booklets["fru"] == target &&
+            merged.Rules.Take(book.Rules.Length).SequenceEqual(book.Rules) &&
+            merged.Count("fru") == book.Count("fru") + 2, "merge preserves library and destination");
+        var added = merged.Search("guestbook", "fru").Single();
+        Check(added.Id != first.Id && added is { Enabled: false, Distinctive: true, Origin: Origin.Custom } &&
+            merged.ScopeOf(added) == "FRU" && added.Context == first.Context &&
+            added.Forms().Japanese.SequenceEqual(first.Japanese), "merge copies entry details with new ownership");
+        var loaded = LanguageStorage.Load(LanguageStorage.Save(merged), out var warning);
+        Check(warning == null && loaded.Booklets["fru"] == target && loaded.Search("guestbook", "fru").Single() == added &&
+            extra.PlanMerge(loaded, "fru").Apply(loaded) == loaded, "merge persists and is repeatable");
+        var both = extra.PlanMerge(loaded, "fru", true).Apply(loaded);
+        Check(both.Search("guestbook", "fru").Count() == 2 &&
+            extra.PlanMerge(both, "fru", true).Additions.Length == 0, "explicit shared terms without duplicates");
+        var changed = file with { Entries = [first with { Meaning = "remote change", English = ["different"], Japanese = [] }] };
+        Check(changed.PlanMerge(source, file.Booklet.Id, true).Additions.Length == 0, "preserve edits with matching IDs");
+        var builtin = BookletFile.From(source, "fru").PlanMerge(source, file.Booklet.Id, true);
+        Check(builtin.Additions.Length > 0 && builtin.Additions.All(r => r.Origin == Origin.Custom) &&
+            builtin.Apply(source).Count(file.Booklet.Id) == 2 + builtin.Additions.Length, "built-in into custom booklet");
     }
 
     private static async Task LiveContext()

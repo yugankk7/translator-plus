@@ -91,6 +91,15 @@ var picker = new OpenAiModelPicker(options.Translation.Model);
 Check(picker.Labels[picker.Index] == "GPT-4.1 mini", "default model is selected");
 picker.Index = Array.IndexOf(picker.Labels, "GPT-5.4 mini");
 Check(picker.Index >= 0 && picker.ModelId == "gpt-5.4-mini", "model label maps to the API ID");
+var priced = new OpenAiModelPicker(null);
+for (int i = 0; i < priced.Labels.Length; i++)
+{
+    priced.Index = i;
+    Check(CreditMeter.HasPrices(priced.ModelId), "missing credit rates for " + priced.ModelId);
+}
+Check(SettingsWindow.TryBalance(" 5.01 ", out var amount) && amount == 5.01m &&
+    SettingsWindow.TryBalance("0", out _) && !SettingsWindow.TryBalance("-1", out _) &&
+    !SettingsWindow.TryBalance("1,23", out _) && !SettingsWindow.TryBalance("NaN", out _), "USD balance validation");
 var reopened = new OpenAiModelPicker(picker.ModelId);
 Check(reopened.Index == picker.Index, "reopening restores the selected model");
 foreach (var id in new[] { "gpt-6-luna", "gpt-6-sol", "gpt-6-astra", "gpt-6.1-terra",
@@ -838,6 +847,41 @@ var customPlugin = Mock.Of<IDalamudPluginInterface>((method, parameters) =>
     if (method == "SavePluginConfig") choice = (Settings)parameters[0]!;
     return choice;
 });
+using (var usage = System.Text.Json.JsonDocument.Parse("""{"usage":{"input_tokens":1000,"output_tokens":100}}"""))
+{
+    var creditModel = new Translator();
+    using (var instance = new Plugin(customPlugin, commands, framework, chat, player, party, client,
+        _ => throw new Exception("sent credit command"), creditModel))
+    {
+        command!.Handler("/tl", "--credits");
+        Check(local.Last().Contains("Set your OpenAI balance"), "unset credits prompt");
+        instance.Save(choice.WithCredits(new(5m)), resetCredits: true);
+        var active = instance.Credits!;
+        active.Record("gpt-4.1-mini", usage.RootElement);
+        command.Handler("/tl", "  --CrEdIts  ");
+        Check(local.Last().Contains("$4.9994") && creditModel.Count == 0, "local credit command without destination or API");
+        tick!(framework);
+        Check(choice.Credits == new CreditEstimate(4.99944m), "credit checkpoint");
+        active.Record("gpt-4.1-mini", usage.RootElement);
+        command.Handler("/tl", "disable fru");
+        Check(choice.Credits == active.Current && choice.LanguageData != null, "library save preserves latest credits");
+        var export = BookletFile.From(LanguageStorage.Load(choice.LanguageData, out _), "fru").Json();
+        Check(!export.Contains("RemainingUsd") && !export.Contains("4.99888"), "credit estimate excluded from export");
+        instance.Save(new Settings { ProtectedKey = choice.ProtectedKey, LanguageData = choice.LanguageData });
+        Check(instance.Credits == active && choice.Credits == active.Current, "other settings keep active tracking");
+        active.Record("gpt-4.1-mini", usage.RootElement);
+    }
+    choice = JsonConvert.DeserializeObject<Settings>(JsonConvert.SerializeObject(choice))!;
+    using var reopenedCredits = new Plugin(customPlugin, commands, framework, chat, player, party, client, sent.Add, creditModel);
+    Check(reopenedCredits.Credits?.Current == new CreditEstimate(4.99832m) && choice.LanguageData != null,
+        "flush credits on unload and restore without changing library");
+    var previous = reopenedCredits.Credits!;
+    reopenedCredits.Save(choice.WithCredits(new(8m)), resetCredits: true);
+    previous.Record("gpt-4.1-mini", usage.RootElement);
+    Check(reopenedCredits.Credits?.Current == new CreditEstimate(8m), "new balance isolated from previous requests");
+    reopenedCredits.Save(new Settings { Enabled = true, ProtectedKey = [1, 2, 3] });
+    Check(reopenedCredits.Credits == null && choice.Credits == null, "changing keys clears the estimate");
+}
 var preferenceModel = new Translator();
 using (var instance = new Plugin(customPlugin, commands, framework, chat, player, party, client,
     sent.Add, preferenceModel, contextMenu: menus, readDuty: () => Encounter.TEA))
@@ -921,6 +965,10 @@ using (var active = new Plugin(customPlugin, commands, framework, chat, player, 
 var failedEditor = new LanguageEditor(null, LanguageBook.Default, null, _ => throw new IOException());
 Check(!failedEditor.Apply(addedTerm) && failedEditor.Save() == null && failedEditor.Draft == LanguageBook.Default,
     "failed storage cannot publish the candidate");
+var sharedBook = BookletFile.From(LanguageBook.Default, "fru");
+var merge = sharedBook.PlanMerge(LanguageBook.Default, "general");
+Check(!failedEditor.ApplyMerge(merge) && failedEditor.Draft == LanguageBook.Default && failedEditor.Save() == null,
+    "failed merge save preserves active library");
 var manyRules = LanguageBook.Default.WithRules(LanguageBook.Default.Rules.Concat(Enumerable.Range(0, 600)
     .Select(i => new LanguageRule(Booklet.NewId(), "Custom" + i, "Test entry"))));
 LanguageBook? published = null;
@@ -938,6 +986,11 @@ Check(editing.Apply(addedTerm), "retry large edit");
 await FinishEdit();
 Check(published != null && published.Rules.Contains(addedTerm) && published.Booklets.Values.All(b => !b.Enabled),
     "successful worker result publishes on the framework thread");
+var mergedPlan = sharedBook.PlanMerge(editing.Draft, "general");
+Check(editing.ApplyMerge(mergedPlan) && editing.Saving, "large merge rebuild runs off-thread");
+await FinishEdit();
+Check(published == editing.Draft && mergedPlan.Additions.All(r => editing.Draft.Rules.Contains(r)) &&
+    !editing.ApplyMerge(sharedBook.PlanMerge(editing.Draft, "general")), "publish additions once, skip empty merge");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 
 sealed class Translator : ITranslator
