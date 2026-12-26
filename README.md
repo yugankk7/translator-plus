@@ -16,7 +16,7 @@ For a development install, extract the entire ZIP into its own folder, unblock t
 
 ## Usage
 
-TL+ v1.5.0 has six Material settings pages. **General** manages OpenAI access and credit estimates, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, **Appearance** previews accent colors and **Library** manages terminology. Library and dictionary edits save immediately when applied. **Save** and **Cancel** control the other preferences.
+TL+ v1.5.1 has six Material settings pages. **General** manages OpenAI access and credit estimates, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, **Appearance** previews accent colors and **Library** manages terminology. Library and dictionary edits save immediately when applied. **Save** and **Cancel** control the other preferences.
 
 1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, turn on **Enable TL+**, and save. Never put a key in chat.
 2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. The local translation uses the original channel’s color and tab filters. Look for `[TL+]` next to the speaker’s name. Changing the Party color in FFXIV also changes how new Party translations appear. Say and each cross-world linkshell (CWLS) slot are opt-in. To read across channels, change **Read from** as described below. TL+ ignores its own messages and suppressed events.
