@@ -426,9 +426,13 @@ internal static class LanguageTests
             copy.Select("どま", Party, Direction.Incoming, "Japanese", "English", []).Local == null, "override and disable");
         foreach (var invalid in new[] { "{", "{}", "{\"Version\":999,\"Changes\":[]}", json.Replace("coordinate", "bad\\nvalue") })
             Check(LanguageStorage.Load(invalid, out var w) == defaults && w != null, "invalid settings recovery");
+        var conflict = Custom("ＲＣ", "conflict");
+        var overlapping = defaults.WithRules(defaults.Rules.Append(conflict));
+        Check(overlapping.Overlaps(conflict).Single() is { Kind: OverlapKind.Conflict, Rule.Id: "rc" } &&
+            Preview(overlapping, "RC").Hints.Single().Contains("conflict"), "normalized conflicts warn and keep user overrides");
         foreach (var row in new[]
         {
-            Custom("ＲＣ", "conflict"), Custom("a|Ａ", "duplicate"), Custom("hello", "ok\nno"),
+            Custom("a|Ａ", "duplicate"), Custom("hello", "ok\nno"),
             Custom("bad\ud800", "invalid"), Custom("空", "／echo hello", RuleKind.Japanese),
             Custom("H1担当", "H2", RuleKind.Japanese), Custom("1飯200万", "1 food 200k", RuleKind.Japanese),
             Custom("bad", new string('a', 161))

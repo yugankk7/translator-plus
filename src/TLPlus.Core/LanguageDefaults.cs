@@ -101,13 +101,50 @@ internal static class LanguageDefaults
         new("closing", "お疲れ", "closing thanks"),
         new("reassure", "どんまい|no worries", "no worries"),
         new("sorry", "すみません", "sorry or excuse me"),
-        new("suffix", "さん", "name suffix or addressee"),
+        new("suffix", "さん", "name suffix or addressee, use only for appropriate player address"),
         new("hedge", "かも|たぶん|多分|かな|might|probably", "might, probably or wondering, retain hedging"),
     ];
+
+    // Keep membership stable across edits to spellings, meanings and entry scopes.
+    internal static string Owner(string id) => id switch
+    {
+        "afk" or "leave" or "idiot" or "klutz" or "tonkatsu" or "enough" or "once" or "greeting" or
+        "closing" or "reassure" or "sorry" or "suffix" or "hedge" or "clumsy" or "clumsy-tank" or "laughter" => "general",
+        "closed" or "open" or "pf" or "pug" or "static" or "mercenary" or "first" or "study" or "studied" or
+        "blind" or "prog" or "stable" or "early" or "late" or "goal" or "clear" or "enrage" or "enrage-exp" or
+        "done" or "weekly" or "floors" or "runs" or "one-run" or "loot" or "leave-loot" or "free-roll" or
+        "food" or "payment" or "extend" or "give-up" or "disband" or "friendly" or "food-rc" or "continue-rc" or
+        "close-slot" or "close-choice" or "late-join" or "refill" or "leader-away" or "job-flex" => "pf",
+        "tea" or "nisi" or "nisi-apology" => "tea",
+        _ when All.TryGetValue(id, out var r) => r.Encounter == Encounter.Any ? "raid" : r.Encounter.ToString().ToLowerInvariant(),
+        _ => Booklet.Personal.Id
+    };
+
+    // Some legacy concepts include ambiguous short forms alongside unique names.
+    internal static bool DistinctiveAlias(string id, string key) => id switch
+    {
+        "dsr" => key is "DSR" or "Dragonsong's Reprise" or "絶竜詩" or "絶竜詩戦争",
+        "darklit" => key is "Darklit Dragonsong" or "Darklit" or "光と闇の竜詩",
+        "wormhole" => key is "次元断絶のマーチ" or "Wormhole Formation",
+        "crystallize" => key == "Crystallize Time",
+        _ => false
+    };
 
     internal static readonly LanguageRule[] Glossary =
     [
         .. OriginalTerms,
+        new("laughter", "w|ww|www", "trailing Japanese chat laughter, like lol in English"),
+        new("enrage-exp", "時間切れ経験者|Enrage experience required", "enrage experience required",
+            Context: "Recruiting players who have already reached enrage."),
+        new("ucob", "絶バハムート討滅戦|絶バハムート|絶バハ|UCoB|The Unending Coil of Bahamut", "The Unending Coil of Bahamut (Ultimate)", Encounter.UCoB, Distinctive: true),
+        new("trio", "黒炎の三重奏|Blackfire Trio", "Blackfire Trio", Encounter.UCoB, Distinctive: true),
+        new("uwu", "絶アルテマウェポン破壊作戦|絶アルテマ|UWU|The Weapon's Refrain", "The Weapon's Refrain (Ultimate)", Encounter.UWU, Distinctive: true),
+        new("annihilation", "追撃の究極幻想|Ultimate Annihilation", "Ultimate Annihilation", Encounter.UWU, Distinctive: true),
+        new("dsr", "絶竜詩戦争|絶竜詩|竜詩|DSR|Dragonsong's Reprise", "Dragonsong's Reprise (Ultimate)", Encounter.DSR),
+        new("sanctity", "至天の陣:聖杖|聖杖|Sanctity of the Ward", "Sanctity of the Ward", Encounter.DSR, Distinctive: true),
+        new("top", "絶オメガ検証戦|絶オメガ|TOP|The Omega Protocol", "The Omega Protocol (Ultimate)", Encounter.TOP, Distinctive: true),
+        new("pantokrator", "パントクラトル|Pantokrator", "Pantokrator", Encounter.TOP, Distinctive: true),
+        new("fru", "絶もうひとつの未来|絶エデン|FRU|Futures Rewritten", "Futures Rewritten (Ultimate)", Encounter.FRU, Distinctive: true),
         new("arms", "アムレン|アームズレングス|Arm's Length|Arm’s Length", "Arm's Length"),
         new("nisi", "ナイサイ|Nisi", "Nisi, retain giver, receiver and roles"),
         new("nisi-apology", "ナイサイ取れてなかった|ナイサイ取れなかった", "missed Nisi, avoid blaming the listener in an ambiguous apology"),
@@ -138,14 +175,14 @@ internal static class LanguageDefaults
         new("ordinal", "回目|発目", "ordinal, keep the original digit with its ordinal suffix"),
         new("hallowed", "インビンシブル|Hallowed Ground", "Hallowed Ground (Paladin invulnerability)"),
         new("holmgang", "ホルムギャング|Holmgang", "Holmgang"),
-        new("tea", "絶アレキ|絶アレキサンダー|TEA", "The Epic of Alexander (Ultimate)"),
+        new("tea", "絶アレキ|絶アレキサンダー|TEA|The Epic of Alexander", "The Epic of Alexander (Ultimate)", Encounter.TEA, Distinctive: true),
         new("wormhole", "断絶|次元断絶のマーチ|Wormhole Formation", "Wormhole Formation", Encounter.TEA),
         new("stasis", "時間停止|停止|Temporal Stasis", "Temporal Stasis", Encounter.TEA),
         new("stasis-simple", "停止脳死|時間停止脳死", "simplified Temporal Stasis strategy", Encounter.TEA),
         new("healer-first", "ヒラ先", "healers first", Encounter.TEA),
         new("34-fixed", "34固定", "fixed pattern 34", Encounter.TEA),
-        new("wormhole34", "断絶34", "Wormhole Formation, keep code 34", Encounter.TEA),
-        new("wormhole-fixed", "断絶34固定", "Wormhole Formation, fixed pattern 34", Encounter.TEA),
+        new("wormhole34", "断絶34", "Wormhole Formation, keep code 34", Encounter.TEA, Distinctive: true),
+        new("wormhole-fixed", "断絶34固定", "Wormhole Formation, fixed pattern 34", Encounter.TEA, Distinctive: true),
         new("jagd", "ヤ無視|ヤークト無視|ヤクト無視", "ignore Jagd Dolls, keep the exact trailing strategy code", Encounter.TEA),
         new("inception", "時空潜航|Inception Formation", "Inception Formation", Encounter.TEA),
         new("fate-alpha", "未来観測α|未来観測アルファ|Fate Calibration α", "Fate Calibration α", Encounter.TEA),
@@ -153,7 +190,7 @@ internal static class LanguageDefaults
         new("judgment", "大審判|Almighty Judgment", "Almighty Judgment", Encounter.TEA),
         new("simple-strat", "脳死", "simplified strategy", Encounter.TEA),
         new("crystallize", "時間結晶|Crystallize Time", "Crystallize Time", Encounter.FRU),
-        new("darklit", "光と闇の竜詩|竜詩|Darklit Dragonsong", "Darklit Dragonsong", Encounter.FRU),
+        new("darklit", "光と闇の竜詩|竜詩|Darklit Dragonsong|Darklit", "Darklit Dragonsong", Encounter.FRU, Context: "Phase 4 mechanic in Futures Rewritten (Ultimate)."),
         new("darklit-start", "竜詩から|竜詩「から」", "from Darklit Dragonsong onward", Encounter.FRU),
         new("crystal-until", "結晶まで", "up to Crystallize Time", Encounter.FRU)
     ];

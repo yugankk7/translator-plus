@@ -59,9 +59,11 @@ Check(upgraded is { Enabled: true, ProtectedKey: [1, 2, 3] } &&
 var preferences = new LanguageEditor(null);
 var originalTerm = LanguageDefaults.All["arms"];
 var addedTerm = new LanguageRule(Guid.NewGuid().ToString("N"), "仕掛け|固定技", "static strategy");
+var duplicateTerm = addedTerm with { Id = Guid.NewGuid().ToString("N") };
 Check(preferences.Apply(originalTerm with { Meaning = "different name" }) &&
-    preferences.Apply(addedTerm) && !preferences.Apply(addedTerm with { Id = Guid.NewGuid().ToString("N") }),
-    "edit and reject conflicting aliases");
+    preferences.Apply(addedTerm) && preferences.Draft.Overlaps(duplicateTerm).Single().Kind == OverlapKind.Identical &&
+    preferences.Apply(duplicateTerm) && preferences.Draft.Overlaps(duplicateTerm).Single().Rule == addedTerm &&
+    preferences.Restore(duplicateTerm), "edit, warn about duplicate aliases, save and delete independently");
 var languageSettings = new Settings { LanguageData = preferences.Save(), ProtectedKey = [4, 5, 6] };
 var savedLanguage = JsonConvert.DeserializeObject<Settings>(JsonConvert.SerializeObject(languageSettings))!;
 var reopenedDraft = new LanguageEditor(savedLanguage.LanguageData);
@@ -844,6 +846,85 @@ using (var instance = new Plugin(customPlugin, commands, framework, chat, player
     await Pump(() => local.Count > initialPrints + 3);
     Check(preferenceModel.Last!.Glossary.Single().Contains("Wormhole"), "party duty passed to matcher");
 }
+// Registered handlers must stay local even when a normal chat destination is available.
+var managementModel = new Translator();
+var managementSends = new List<string>();
+choice = new Settings();
+using (var localOnly = new Plugin(customPlugin, commands, framework, chat, player, party, client,
+    managementSends.Add, managementModel, readSelection: () => new(1, 1, -2)))
+{
+    int previousErrors = errors.Count;
+    command!.Handler("/tl", "gLoSsArY");
+    command.Handler("/tl", " DISABLE all ");
+    command.Handler("/tl", " Enable  FRU, Party Finder ");
+    command.Handler("/tl", "list");
+    command.Handler("/tl", "search 竜詩");
+    command.Handler("/tl", "SEARCH darklit");
+    var snapshot = LanguageStorage.Load(choice.LanguageData, out var warning);
+    Check(errors.Count == previousErrors && warning == null && snapshot.Booklets.Values.Count(b => b.Enabled) == 2 &&
+        snapshot.Booklets["fru"].Enabled && snapshot.Booklets["pf"].Enabled &&
+        local.Last().Contains("Darklit") && local.Last().Contains("enabled") && managementModel.Count == 0 &&
+        managementSends.Count == 0, "library management, search and persistence without an API key");
+    choice.Enabled = true;
+    choice.ProtectedKey = [8, 9];
+}
+using (var active = new Plugin(customPlugin, commands, framework, chat, player, party, client,
+    managementSends.Add, managementModel, readSelection: () => new(1, 1, -2), contextMenu: menus))
+{
+    var initial = choice.LanguageData;
+    foreach (string invalid in new[] { "list extra", "search", "glossary please", "enable", "DISABLE fru, bogus",
+        "enable fru,, tea", "disable,fru", "search\n", "enable all, tea" })
+    {
+        int previousErrors = errors.Count;
+        command!.Handler("/tl", invalid);
+        tick!(framework);
+        Check(errors.Count == previousErrors + 1 && choice.LanguageData == initial && managementModel.Count == 0 &&
+            managementSends.Count == 0, "invalid local command cannot send " + invalid);
+    }
+    var menu = OpenMenu("LookingForGroupDetail", new SeString(new TextPayload("竜詩")).Encode())!;
+    int prints = local.Count;
+    menu.OnClicked!(clicked);
+    await Pump(() => local.Count > prints);
+    Check(managementModel.Last!.Glossary.Single().Contains("Darklit"), "enabled booklets survive plugin restart");
+    command!.Handler("/tl", "disable fru");
+    prints = local.Count;
+    menu.OnClicked!(clicked);
+    await Pump(() => local.Count > prints);
+    Check(managementModel.Count == 2 && managementModel.Last!.Glossary.Count == 0 &&
+        choice.ProtectedKey!.SequenceEqual(new byte[] { 8, 9 }), "command resets previous cache and preserves key");
+    command.Handler("/tl", "enable all");
+    command.Handler("/tl", "disable fru, tea");
+    command.Handler("/tl", "disable uwu");
+    command.Handler("/tl", "enable fru, tea");
+    command.Handler("/tl", "list");
+    command.Handler("/tl", "search 竜詩");
+    Check(!LanguageStorage.Load(choice.LanguageData, out _).Booklets["uwu"].Enabled &&
+        managementModel.Count == 2 && managementSends.Count == 0, "valid commands never translated");
+    command.Handler("/tl", "-- enable my microphone");
+    await Pump(() => managementSends.Count == 1);
+    Check(managementModel.Last!.Text == "enable my microphone" && managementSends.Single() == "/say こんにちは",
+        "explicit escape takes normal outgoing path");
+}
+var failedEditor = new LanguageEditor(null, LanguageBook.Default, null, _ => throw new IOException());
+Check(!failedEditor.Apply(addedTerm) && failedEditor.Save() == null && failedEditor.Draft == LanguageBook.Default,
+    "failed storage cannot publish the candidate");
+var manyRules = LanguageBook.Default.WithRules(LanguageBook.Default.Rules.Concat(Enumerable.Range(0, 600)
+    .Select(i => new LanguageRule(Booklet.NewId(), "Custom" + i, "Test entry"))));
+LanguageBook? published = null;
+var editing = new LanguageEditor(null, manyRules, null, snapshot => published = snapshot);
+Check(editing.Apply(addedTerm) && editing.Saving && published == null, "large snapshot built off-thread");
+editing.Sync(manyRules.Toggle(false));
+async Task FinishEdit()
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    while (editing.Saving) { editing.FinishPending(); await Task.Delay(1, timeout.Token); }
+}
+await FinishEdit();
+Check(published == null && editing.Draft.Booklets.Values.All(b => !b.Enabled), "stale rebuild cannot undo a command");
+Check(editing.Apply(addedTerm), "retry large edit");
+await FinishEdit();
+Check(published != null && published.Rules.Contains(addedTerm) && published.Booklets.Values.All(b => !b.Enabled),
+    "successful worker result publishes on the framework thread");
 Console.WriteLine("Dalamud adapter tests passed with simulated services and chat submission.");
 
 sealed class Translator : ITranslator

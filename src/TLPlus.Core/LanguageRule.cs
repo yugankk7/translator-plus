@@ -9,12 +9,30 @@ internal enum RuleKind { Term, Japanese, English, Legacy, Food }
 internal enum Origin { BuiltIn, Modified, Custom }
 
 internal sealed record LanguageRule(string Id, string Keys, string Meaning, Encounter Encounter = Encounter.Any,
-    ChatChannel? Channel = null, RuleKind Kind = RuleKind.Term, bool Enabled = true, string? Plural = null)
+    ChatChannel? Channel = null, RuleKind Kind = RuleKind.Term, bool Enabled = true, string? Plural = null,
+    string? BookletId = null, string Context = "", int? EnglishCount = null, bool Distinctive = false)
 {
     internal bool Local => Kind != RuleKind.Term;
     internal Origin Origin => !LanguageDefaults.All.TryGetValue(Id, out var original) ? Origin.Custom :
         this == original ? Origin.BuiltIn : Origin.Modified;
-    internal string[] Aliases() => Keys.Normalize(NormalizationForm.FormKC).Split('|', StringSplitOptions.TrimEntries);
+    internal string BookId => BookletId ?? LanguageDefaults.Owner(Id);
+    internal string[] Aliases()
+    {
+        var forms = Keys.Normalize(NormalizationForm.FormKC).Split('|', StringSplitOptions.TrimEntries);
+        if (!Local)
+            for (int i = 0; i < forms.Length; i++) forms[i] = GlossaryText.Normalize(forms[i]);
+        return forms;
+    }
+
+    // Old rules mix scripts in display order. Explicitly edited forms have an
+    // English prefix so even a Japanese abbreviation in Latin letters round trips.
+    internal (string[] English, string[] Japanese) Forms()
+    {
+        var keys = Aliases();
+        static bool IsJapanese(string key) => key.Contains('〆') || ChatText.ContainsJapanese(key);
+        return EnglishCount is int n ? (keys[..n], keys[n..]) :
+            (keys.Where(k => !IsJapanese(k)).ToArray(), keys.Where(IsJapanese).ToArray());
+    }
     internal int Specificity => (Encounter != Encounter.Any ? 2 : 0) + (Channel != null ? 1 : 0);
     internal bool Japanese => Kind != RuleKind.English;
     internal (string, Encounter, ChatChannel?, RuleKind) Identity(string alias) =>
@@ -30,6 +48,9 @@ internal sealed record LanguageRule(string Id, string Keys, string Meaning, Enco
             return "Choose a valid scope.";
         if (!Plain(Keys, Local ? 1500 : 520) || !Plain(Meaning, Local ? 1500 : 160))
             return "Enter safe, single-line text. Meanings allow 160 characters, translations up to 1,500.";
+        if (Local && (Distinctive || BookletId != null || Context != "" || EnglishCount != null) ||
+            !Local && (Context != "" && !Plain(Context, 240) || Plural != null))
+            return "Context must be safe, single-line text up to 240 characters.";
         if (Kind == RuleKind.Food)
         {
             if (Plural == null || !Plain(Plural, 1500)) return "Enter both count templates.";
@@ -44,7 +65,7 @@ internal sealed record LanguageRule(string Id, string Keys, string Meaning, Enco
             return null;
         }
         var keys = Aliases();
-        if (keys.Length > 8 || keys.Distinct(Local ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase).Count() != keys.Length)
+        if (EnglishCount < 0 || EnglishCount > keys.Length || keys.Length > 8 || keys.Distinct(Local ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase).Count() != keys.Length)
             return "Provide up to eight distinct source forms.";
         foreach (var key in keys)
         {
@@ -61,8 +82,9 @@ internal sealed record LanguageRule(string Id, string Keys, string Meaning, Enco
 internal static class LanguageStorage
 {
     private sealed record Change(string Id, string? Keys, string? Meaning, Encounter? Encounter,
-        int? Channel, RuleKind? Kind, bool? Enabled, string? Plural);
-    private sealed record Data(int Version, Change[] Changes);
+        int? Channel, RuleKind? Kind, bool? Enabled, string? Plural,
+        string? BookletId, string? Context, int? EnglishCount, bool? Distinctive);
+    private sealed record Data(int Version, Change[] Changes, Booklet[]? Booklets, string[]? Disabled);
     private static readonly JsonSerializerOptions Options = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -82,10 +104,15 @@ internal static class LanguageStorage
                 old?.Encounter == r.Encounter ? null : r.Encounter,
                 old?.Channel == r.Channel ? null : (int?)r.Channel ?? -1,
                 old == null ? r.Kind : null, old?.Enabled == r.Enabled ? null : r.Enabled,
-                old?.Plural == r.Plural ? null : r.Plural));
+                old?.Plural == r.Plural ? null : r.Plural, r.BookletId,
+                (old?.Context ?? "") == r.Context ? null : r.Context, r.EnglishCount, r.Distinctive == (old?.Distinctive ?? false) ? null : r.Distinctive));
         }
-        if (changes.Count == 0) return null;
-        string json = JsonSerializer.Serialize(new Data(1, changes.ToArray()), Options);
+        var metadata = book.Booklets.Values.Select(b => b with { Enabled = true })
+            .Where(b => !Booklet.Factory.TryGetValue(b.Id, out var original) || original != b)
+            .OrderBy(b => b.Id, StringComparer.Ordinal).ToArray();
+        var disabled = book.Booklets.Values.Where(b => !b.Enabled).Select(b => b.Id).Order(StringComparer.Ordinal).ToArray();
+        if (changes.Count == 0 && metadata.Length == 0 && disabled.Length == 0) return null;
+        string json = JsonSerializer.Serialize(new Data(2, changes.ToArray(), metadata, disabled), Options);
         if (json.Length > 8_388_608) throw new InvalidDataException("Language settings are too large.");
         return json;
     }
@@ -98,7 +125,23 @@ internal static class LanguageStorage
         {
             if (json.Length > 8_388_608) throw new InvalidDataException();
             var data = JsonSerializer.Deserialize<Data>(json, Options);
-            if (data is not { Version: 1, Changes.Length: <= 10240 }) throw new InvalidDataException();
+            if (data is not { Version: 1 or 2, Changes.Length: <= 10240 }) throw new InvalidDataException();
+            var books = new Dictionary<string, Booklet>(Booklet.Factory);
+            if (data.Version == 2)
+            {
+                if (data.Booklets == null || data.Disabled == null) throw new InvalidDataException();
+                HashSet<string> ids = [];
+                foreach (var b in data.Booklets)
+                {
+                    if (b == null || string.IsNullOrEmpty(b.Id) || !ids.Add(b.Id)) throw new InvalidDataException();
+                    books[b.Id] = b;
+                }
+                foreach (var id in data.Disabled)
+                {
+                    if (!books.TryGetValue(id, out var b) || !b.Enabled) throw new InvalidDataException();
+                    books[id] = b with { Enabled = false };
+                }
+            }
             var rules = new Dictionary<string, LanguageRule>(LanguageDefaults.All);
             HashSet<string> seen = [];
             foreach (var c in data.Changes)
@@ -106,7 +149,7 @@ internal static class LanguageStorage
                 if (c == null || string.IsNullOrEmpty(c.Id) || !seen.Add(c.Id)) throw new InvalidDataException();
                 if (rules.TryGetValue(c.Id, out var original))
                 {
-                    if (c.Kind != null || original.Kind == RuleKind.Food && c.Keys != null)
+                    if (c.Kind != null || c.BookletId != null || original.Kind == RuleKind.Food && c.Keys != null)
                         throw new InvalidDataException();
                 }
                 else
@@ -116,17 +159,25 @@ internal static class LanguageStorage
                         throw new InvalidDataException();
                     original = new(c.Id, "", "", Kind: c.Kind.Value);
                 }
+                string keys = c.Keys ?? original.Keys;
+                if (data.Version == 1 && !original.Local && c.Keys != null && keys.Length <= 520)
+                {
+                    var forms = (original with { Keys = keys }).Aliases();
+                    var distinct = forms.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    if (distinct.Length != forms.Length) keys = string.Join('|', distinct);
+                }
                 rules[c.Id] = original with
                 {
-                    Keys = c.Keys ?? original.Keys, Meaning = c.Meaning ?? original.Meaning,
+                    Keys = keys, Meaning = c.Meaning ?? original.Meaning,
                     Encounter = c.Encounter ?? original.Encounter,
                     Channel = c.Channel switch { null => original.Channel, -1 => null, _ => (ChatChannel)c.Channel.Value },
-                    Enabled = c.Enabled ?? original.Enabled, Plural = c.Plural ?? original.Plural
+                    Enabled = c.Enabled ?? original.Enabled, Plural = c.Plural ?? original.Plural,
+                    BookletId = c.BookletId, Context = c.Context ?? original.Context, EnglishCount = c.EnglishCount,
+                    Distinctive = c.Distinctive ?? original.Distinctive
                 };
             }
-            // An existing player alias can become a shipped default on upgrade.
-            // Resolve only inherited forms. Conflicts between explicit edits
-            // still fail validation, as do duplicate entries added in the editor.
+            // Only exact dictionary translations require unique sources.
+            // Glossary collisions are resolved at match time, never by deleting aliases.
             var explicitForms = data.Changes.Where(c => c.Keys != null).Select(c => c.Id).ToHashSet();
             var scoped = data.Changes.Where(c => c.Keys == null && (c.Encounter != null || c.Channel != null))
                 .Select(c => c.Id).ToHashSet();
@@ -135,7 +186,7 @@ internal static class LanguageStorage
             foreach (var id in explicitForms.Concat(scoped))
             {
                 var row = rules[id];
-                if (!row.Enabled || row.Kind == RuleKind.Food) continue;
+                if (!row.Local || !row.Enabled || row.Kind == RuleKind.Food) continue;
                 if (row.Keys.Length > (row.Local ? 1500 : 520)) throw new InvalidDataException();
                 var target = explicitForms.Contains(id) ? reserved : scopedForms;
                 foreach (var alias in row.Aliases()) target.Add(row.Identity(alias));
@@ -145,7 +196,7 @@ internal static class LanguageStorage
                 foreach (var id in LanguageDefaults.All.Keys)
                 {
                     var row = rules[id];
-                    if (!row.Enabled || explicitForms.Contains(id) || row.Kind == RuleKind.Food) continue;
+                    if (!row.Local || !row.Enabled || explicitForms.Contains(id) || row.Kind == RuleKind.Food) continue;
                     var keys = row.Aliases();
                     // Changing the encounter alone still inherits future aliases.
                     var available = keys.Where(k => !reserved.Contains(row.Identity(k)) &&
@@ -155,7 +206,7 @@ internal static class LanguageStorage
                         : row with { Keys = string.Join('|', available) };
                 }
             }
-            return new LanguageBook(rules.Values);
+            return new LanguageBook(rules.Values, books.Values);
         }
         catch (Exception e) when (e is JsonException or InvalidDataException or ArgumentException)
         {

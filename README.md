@@ -1,6 +1,6 @@
 # TL+
 
-TL+ translates FFXIV chat through the OpenAI Responses API. It requires Dalamud API 15 and a personal OpenAI API key.
+TL+ translates FFXIV chat through the OpenAI Responses API. It requires Dalamud API 15. Live translation requires a personal OpenAI API key. Library management and context preview work offline.
 
 [Square Enix prohibits third-party tools](https://support.na.square-enix.com/faqarticle.php?id=5382&kid=68216). Using them risks account penalties. This project is unaffiliated with Square Enix. This plugin is distributed through a custom repository and has not been submitted to Dalamud's official repository.
 
@@ -16,7 +16,7 @@ For a development install, extract the entire ZIP into its own folder, unblock t
 
 ## Usage
 
-TL+ v1.3.2 has six Material settings pages. **General** manages OpenAI access, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, **Appearance** previews accent colors and **Advanced** edits translation preferences. **Save** applies all pages. **Cancel** discards all edits.
+TL+ v1.4.0 has six Material settings pages. **General** manages OpenAI access, **Incoming** selects messages to read, **Outgoing** sets the writing language, **Recording** controls local diagnostics, **Appearance** previews accent colors and **Library** manages terminology. Library and dictionary edits save immediately when applied. **Save** and **Cancel** control the other preferences.
 
 1. Open TL+ settings from Dalamud or type `/tl` with no message. TL+ starts disabled. Enter a personal OpenAI API key in the masked field, turn on **Enable TL+**, and save. Never put a key in chat.
 2. **Incoming** defaults to Japanese Party chat, translated into English. The original stays visible. The local translation uses the original channel’s color and tab filters. Look for `[TL+]` next to the speaker’s name. Changing the Party color in FFXIV also changes how new Party translations appear. Say and each cross-world linkshell (CWLS) slot are opt-in. To read across channels, change **Read from** as described below. TL+ ignores its own messages and suppressed events.
@@ -60,7 +60,7 @@ TL+ checks cross-world Party Finder groups before sending to Party. If the party
 
 **v0.3.1 fixes the false “Temporary chat target (-2)” warning.** If v0.3.0 blocked a normal channel, update and run `/tl --where` again. Existing settings can stay as they are.
 
-Use `/tl --where` for a local preview without an API request or game submission. The General, Battle and other log tabs control what you see. The selector beside the text input controls where you send. A preview does not lock the channel for a later command. Arguments starting with `--` are reserved.
+Use `/tl --where` for a local preview without an API request or game submission. The General, Battle and other log tabs control what you see. The selector beside the text input controls where you send. A preview does not lock the channel for a later command. Use `/tl -- <text>` to translate a message starting with a reserved word.
 
 TL+ reads the native chat input and shell channel when you enter the command, checks them each framework update while waiting and checks again before sending. A detected change cancels the message, even if you switch back. Changing channels cannot recall a message already submitted or undo an API request already sent. If TL+ cannot verify the selection, it stops. Tells, temporary overrides and other unsupported targets have no fallback. Use the regular native channel selector when testing.
 
@@ -74,13 +74,29 @@ TL+ checks the slot’s name and membership locally and compares the name, found
 
 English source mode uses ASCII letters without Japanese script and can match other languages. For the Japanese writing target, a reply without Japanese script is rejected, including a response consisting only of role abbreviations.
 
+## Translation Library
+
+Open **Library → Translation Library** or type `/tl glossary`. The nine built-ins start enabled. Each has its own switch and entry count. To use only two, run `/tl disable all` followed by `/tl enable fru, Party Finder`. Library changes take effect immediately, clear the session cache and cancel pending translations. No plugin restart is needed.
+
+| Command | Action |
+| --- | --- |
+| `/tl glossary` | Open the library in settings. |
+| `/tl list` | Show names, shorthands, enabled states and entry counts locally. |
+| `/tl enable fru`, `/tl enable fru, tea` | Enable one or more booklets. |
+| `/tl disable uwu`, `/tl disable fru, tea` | Disable one or more booklets. |
+| `/tl enable all`, `/tl disable all` | Toggle the whole library. |
+| `/tl search 竜詩`, `/tl search darklit` | Show up to ten matches, including disabled booklets. |
+| `/tl -- list the positions please` | Translate and send ordinary text beginning with a reserved word. |
+
+Management commands are local, case-insensitive and available without a key. Use display names or shorthands. Unknown, ambiguous or missing names cancel the entire change. Use the explicit escape only when you intend to send a translation.
+
+**Context preview** shows which matched terms would reach the model, why others were excluded and whether the Local Dictionary would supply a result. Incoming chat, Party Finder and outgoing `/tl` use the same selection logic. Disabled booklets supply no hints. Keep personal information out of terms, meanings and context.
+
+**Local Dictionary** is separate. A whole-message match such as `どまです！` (“No worries!”) skips both the API and translation cache, even with all booklets disabled. Its original text remains eligible for later same-channel context.
+
+See the [editing, sharing and testing guide](docs/translation-library.md), [JSON Schema](docs/booklet-v1.schema.json) and [example housing booklet](docs/example-booklet.json).
+
 ## Raid translation
-
-Open **Advanced → Translation Glossary** to customize roles, strategies and ability names. One glossary supplies hints for incoming chat, Party Finder and outgoing `/tl`. Add explicit aliases for spellings in other languages. Entries can be restricted to a fight. Matching terms and meanings may be sent to OpenAI. Keep private information out of definitions.
-
-Use **Local Dictionary** to translate entire incoming messages locally, including standalone Party reassurance such as `どまです！` (“No worries!”). A hit skips both the translation cache and API and keeps its display position. Choose **Test message** to inspect draft matches and suppressed phrases offline before saving. See the [v1.3.2 translation guide and live checklist](docs/quality-v1.3.2.md) for details.
-
-TL+ sends only glossary entries matching the current message. Short incoming Japanese lines use a limited set of existing cues for recent context. Adding a glossary entry cannot expand it. The glossary covers Japanese raid and Party Finder terms, including spreads, stacks, exact-count enumeration, tower soaks, mitigation, clock positions, loot rules and role assignments. The prompt asks the model to retain uncertainty, questions and tone, and to avoid guessing missing assignments. It distinguishes casual laughter (`w`, `www`) and player address (`さん`) from mechanics.
 
 For Japanese → English, a small set of whole phrases has a built-in translation. For example, `離席します` means “I'll be AFK.” and `もう1飯いけますか？` means “Can we keep going for 1 more food buff?” Standalone `ぽんこつ` and `ポンコツ` use “Klutz” in player chat, while `とんかつ` uses “Tonkatsu (breaded pork cutlet)”. In a longer phrase, the meaning of `ポンコツ` can depend on whether it describes a person or a broken-down object. These whole-phrase matches need no translation request. Their original text remains eligible for later same-channel context. Questions about someone else, negations and longer messages still go through normal translation. These rules do not affect outgoing commands.
 
@@ -128,7 +144,7 @@ A Linux x64 Release build with .NET SDK 10.0.405, Dalamud.NET.Sdk 15.0.0 and Dal
 
 ### Windows owner checklist
 
-Before release, verify the [v1.3.2 checklist](docs/quality-v1.3.2.md#windows-and-gameplay-checklist) and the following in Windows FFXIV with a compatible Dalamud build and a consenting test party.
+Before release, verify the [Translation Library checklist](docs/translation-library.md#windows-and-in-game-checks), the [v1.3.2 regression checklist](docs/quality-v1.3.2.md#windows-and-gameplay-checklist) and the following in Windows FFXIV with a compatible Dalamud build and a consenting test party.
 
 - [ ] While solo, right-click a Party Finder description. Confirm Copy still works and Translate shows the original and translation once, even if you close the listing. Check that no chat message goes to another player.
 - [ ] Give Party and two CWLS slots different chat colors. Confirm each translation matches the original color, appears on the same tabs and plays no second notification. Change one color and check again.

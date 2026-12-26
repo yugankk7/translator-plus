@@ -439,6 +439,7 @@ ParallelTests.Run();
 await RecordingTests.Run();
 await QualityTests.Run();
 await LanguageTests.Run();
+await LibraryTests.Run();
 Console.WriteLine("Core queue, safety and mocked Responses API tests passed.");
 
 sealed class Clock : TimeProvider

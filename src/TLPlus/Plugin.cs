@@ -88,12 +88,12 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         settings = plugin.GetPluginConfig() as Settings ?? new Settings();
         this.readDuty = readDuty;
         book = LanguageStorage.Load(settings.LanguageData, out languageWarning);
-        window = new SettingsWindow(Save, () => Recorder, () => RecordingFolder);
+        window = new SettingsWindow(Save, SaveLibrary, () => Recorder, () => RecordingFolder);
         ConfigureRecording();
         windows.AddWindow(window);
         registered = commands.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "Translate and send to the selected Party, Say (public) or CWLS channel. /tl --where checks the selection. /tl opens settings."
+            HelpMessage = "Translate and send to the selected Party, Say (public) or CWLS channel. /tl --where checks the selection. /tl opens settings. /tl glossary, list, search, enable or disable manage booklets locally. /tl -- <text> translates reserved words."
         });
         if (!registered) Error("/tl is already registered. Outgoing translation is unavailable.");
         plugin.UiBuilder.OpenMainUi += OpenSettings;
@@ -118,10 +118,58 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
             M3Brand.FallbackIcon = Dalamud.Interface.FontAwesomeIcon.Language;
         }
         M3.BeginFrame();
+        window.ApplyNavigation();
         windows.Draw();
     }
 
     private void OpenSettings() => window.Open(settings, book, languageWarning);
+
+    private void SaveLibrary(LanguageBook next)
+    {
+        var data = LanguageStorage.Save(next);
+        if (data == settings.LanguageData) return;
+        var updated = settings.WithLanguage(data);
+        plugin.SavePluginConfig(updated);
+        settings = updated;
+        book = next;
+        languageWarning = null;
+        // The session owns its glossary, request queue and cache as one snapshot.
+        Reset();
+    }
+
+    private void Manage(LibraryCommand command)
+    {
+        void Print(string line) => chat.Print("[TL+] " + line);
+        switch (command.Verb)
+        {
+            case "glossary":
+                OpenSettings();
+                window.ShowLibrary();
+                return;
+            case "list":
+                foreach (var b in book.Booklets.Values.OrderBy(b => b.Category).ThenBy(b => b.Name))
+                    Print($"{b.Name} ({b.Shorthand}) · {(b.Enabled ? "enabled" : "disabled")} · {book.Count(b.Id)} entries");
+                return;
+            case "search":
+                var results = book.Search(command.Argument).Take(11).ToArray();
+                foreach (var r in results.Take(10))
+                {
+                    var b = book.Booklets[r.BookId];
+                    Print($"{b.Name} ({(b.Enabled ? "enabled" : "disabled")}) · {r.Keys} → {r.Meaning}" +
+                        (r.Enabled ? "" : " (entry disabled)"));
+                }
+                if (results.Length == 0) Print("No matching terms.");
+                if (results.Length > 10) Print("Showing 10 matches. Use /tl glossary to browse all results.");
+                return;
+            default:
+                if (languageWarning != null) throw new InvalidDataException(languageWarning);
+                var next = command.Toggle(book, out string feedback);
+                SaveLibrary(next);
+                window.SyncLibrary(book);
+                Print(feedback);
+                return;
+        }
+    }
 
     internal void Save(Settings value)
     {
@@ -178,6 +226,7 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
     private void Update(IFramework _)
     {
         if (disposed || !framework.IsInFrameworkUpdateThread) return;
+        window.FinishLibrarySave();
         if (session?.Current() == false) Reset();
         if (Recorder is { Stopped: false })
         {
@@ -250,8 +299,24 @@ public sealed class Plugin : IDalamudPlugin, IChatPort, IVerifiedChatPort
         }
         string original = arguments;
         arguments = arguments.TrimStart();
-        bool preview = arguments.TrimEnd().Equals("--where", StringComparison.OrdinalIgnoreCase);
-        if (!preview && arguments.StartsWith("--", StringComparison.Ordinal))
+        bool escaped = arguments.Length > 2 && arguments.StartsWith("--", StringComparison.Ordinal) &&
+            char.IsWhiteSpace(arguments[2]);
+        if (escaped) arguments = arguments[2..].TrimStart();
+        else
+        {
+            try
+            {
+                if (LibraryCommand.Parse(arguments) is { } management)
+                {
+                    Manage(management);
+                    return;
+                }
+            }
+            catch (InvalidDataException e) { Error(e.Message); return; }
+            catch (Exception) { Error("Could not complete the local library command. Nothing was sent."); return; }
+        }
+        bool preview = !escaped && arguments.TrimEnd().Equals("--where", StringComparison.OrdinalIgnoreCase);
+        if (!escaped && !preview && arguments.StartsWith("--", StringComparison.Ordinal))
             Error("Unknown option. Use /tl --where or /tl for settings. Nothing was sent.");
         else if (!preview && (!settings.Enabled || settings.ProtectedKey == null))
             Error("Configure an OpenAI key and enable TL+ with /tl first.");

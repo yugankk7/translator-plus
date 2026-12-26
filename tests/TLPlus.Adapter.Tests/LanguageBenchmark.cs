@@ -47,6 +47,9 @@ internal static class LanguageBenchmark
             Measure("build", 21, () => new LanguageBook(rules).Rules.Length);
             Measure("load", 21, () => LanguageStorage.Load(json, out _).Rules.Length);
             Measure("save", 21, () => LanguageStorage.Save(book)!.Length);
+            Measure("toggle all", 100, () => book.Toggle(false).Booklets.Count);
+            var candidate = rules[^1] with { Id = Booklet.NewId() };
+            Measure("duplicate", 100, () => book.Overlaps(candidate).Count());
             Measure("short miss", 500, () => Match("おつかれさまです"));
             Measure("listing", 500, () => Match(text));
             string longText = text.PadRight(980, 'あ');

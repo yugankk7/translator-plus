@@ -69,10 +69,10 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
     internal Encounter Duty { get; set; }
 
     private TranslationRequest Request(ChatChannel channel, Direction direction, string text, string source,
-        string target, string[] context, string? normalized = null)
+        string target, string[] context, string? normalized = null, string[]? recent = null)
     {
         var match = Book.Select(normalized ?? text.Normalize(NormalizationForm.FormKC), channel, direction,
-            source, target, context, channel == ChatChannel.Party ? Duty : Encounter.Any);
+            source, target, context, channel == ChatChannel.Party ? Duty : Encounter.Any, recent: recent);
         bool protect = direction == Direction.Incoming && match.Local == null &&
             channel is ChatChannel.Party or ChatChannel.PartyFinder &&
             target.Equals("English", StringComparison.OrdinalIgnoreCase);
@@ -187,11 +187,13 @@ public sealed class TranslationEngine(ITranslator translator, IChatPort chat,
 
         var normalized = text.Normalize(NormalizationForm.FormKC);
         var source = settings.EffectiveSource;
-        int excluded = 0;
-        var context = LanguageBook.NeedsHistory(normalized, source)
-            ? memory.Snapshot(channel, now, recordingSession, out excluded) : [];
+        // Local encounter inference may inspect permitted lines even when the
+        // original privacy gate excludes them from the provider request.
+        var recentLines = memory.Snapshot(channel, now, recordingSession, out int excluded);
+        var context = LanguageBook.NeedsHistory(normalized, source) ? recentLines : [];
+        if (context.Length == 0) excluded = 0;
         var job = new Job(channel, speaker, Request(channel, Direction.Incoming, text, source,
-            settings.ReadLanguage, context, normalized), now, logKind);
+            settings.ReadLanguage, context, normalized, recentLines), now, logKind);
         incoming.Enqueue(consent == recordingSession ? Observe(job, excluded) : job);
         memory.RememberIncoming(channel, text, now, consent);
         return true;
