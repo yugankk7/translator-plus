@@ -57,6 +57,19 @@ Check(upgraded is { Enabled: true, ProtectedKey: [1, 2, 3] } &&
     "migration preserves General mode, subscriptions, model and protected key");
 
 var preferences = new LanguageEditor(null);
+preferences.SelectSection(-1);
+Check(!preferences.ShowingDictionary, "library opens on booklets");
+preferences.SelectSection(1);
+for (int frame = 0; frame < 60; frame++) preferences.SelectSection(-1);
+Check(preferences.ShowingDictionary &&
+    LanguageEditor.Filter(preferences.Draft, preferences.ShowingDictionary, "", 0, 0, 0)
+        .SequenceEqual(LanguageDefaults.Dictionary), "dictionary stays open and shows the built-ins after the click");
+preferences.SelectSection(0);
+preferences.SelectSection(-1);
+Check(!preferences.ShowingDictionary && preferences.Save() == null, "return to booklets without editing language data");
+preferences.SelectSection(1);
+preferences.ShowLibrary();
+Check(!preferences.ShowingDictionary, "/tl glossary returns to the library");
 var originalTerm = LanguageDefaults.All["arms"];
 var addedTerm = new LanguageRule(Guid.NewGuid().ToString("N"), "仕掛け|固定技", "static strategy");
 var duplicateTerm = addedTerm with { Id = Guid.NewGuid().ToString("N") };
