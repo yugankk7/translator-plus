@@ -28,6 +28,7 @@ internal sealed partial class LanguageEditor
     private string? warning;
     private string message = "", query = "";
     private int section, origin, encounter, scope;
+    internal bool ShowingDictionary => section == 1;
     private bool dirty, filters, confirm, preview;
     private LanguageRule[]? visible;
     private LanguageRule? edit;
@@ -187,15 +188,18 @@ internal sealed partial class LanguageEditor
         if (message != "") Wrapped(message);
     }
 
+    internal void SelectSection(int next)
+    {
+        // SegmentedButtons returns -1 on frames without a new selection.
+        if (next < 0 || next >= Sections.Length || next == section) return;
+        section = next;
+        ResetFilters();
+    }
+
     private void Browse()
     {
-        int next = M3Widgets.SegmentedButtons("language-tabs", Sections, section, Width);
-        if (next != section)
-        {
-            section = next;
-            ResetFilters();
-        }
-        bool local = section == 1;
+        SelectSection(M3Widgets.SegmentedButtons("language-tabs", Sections, section, Width));
+        bool local = ShowingDictionary;
         ImGui.TextWrapped(local
             ? "Exact incoming messages bypass the API. Original lines can still supply later chat context."
             : "Matching terms and guidance may go to OpenAI. Keep private information out of entries.");
@@ -314,10 +318,10 @@ internal sealed partial class LanguageEditor
         ImGui.TableSetupScrollFreeze(0, 1);
         ImGui.TableSetupColumn("On", ImGuiTableColumnFlags.WidthFixed, 33 * Scale);
         ImGui.TableSetupColumn("Source", ImGuiTableColumnFlags.WidthStretch, 1.0f);
-        ImGui.TableSetupColumn(section == 0 ? "Meaning" : "Translation", ImGuiTableColumnFlags.WidthStretch, 1.3f);
+        ImGui.TableSetupColumn(ShowingDictionary ? "Translation" : "Meaning", ImGuiTableColumnFlags.WidthStretch, 1.3f);
         if (wide)
         {
-            ImGui.TableSetupColumn(section == 0 ? "Booklet" : "Scope", ImGuiTableColumnFlags.WidthFixed, 112 * Scale);
+            ImGui.TableSetupColumn(ShowingDictionary ? "Scope" : "Booklet", ImGuiTableColumnFlags.WidthFixed, 112 * Scale);
             ImGui.TableSetupColumn("Origin", ImGuiTableColumnFlags.WidthFixed, 72 * Scale);
         }
         ImGui.TableSetupColumn("Edit", ImGuiTableColumnFlags.WidthFixed, 62 * Scale);
